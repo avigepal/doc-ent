@@ -248,7 +248,10 @@ def decide_route(
     history: Sequence[tuple[str, str]],
     llm: LLMClient,
     attachment_names: Sequence[str] = (),
+    documents_only: bool = False,
 ) -> RouteDecision:
+    """documents_only: a question is never sent to chat (where the model answers from its own
+    knowledge) -- it is searched in the documents in scope; only small talk is chat."""
     text = message.strip()
 
     # 1. Rules: no model call.
@@ -266,7 +269,10 @@ def decide_route(
     # 2. The model decides (follow-ups, unclear messages) -- and rewrites a
     # follow-up into a standalone query. Never allowed to stop an answer.
     try:
-        return _normalize(_ask_model(text, history, attachment_names, llm), text, has_attachments)
+        decision = _normalize(_ask_model(text, history, attachment_names, llm), text, has_attachments)
+        if documents_only and decision.action == "chat" and looks_like_question(text):
+            return RouteDecision("search", text, decision.source)
+        return decision
     except Exception:
         logger.warning("routing model call failed; falling back to search", exc_info=True)
         return RouteDecision("search", text, "fallback")

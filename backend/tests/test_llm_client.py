@@ -70,3 +70,42 @@ def test_chat_stream_stops_at_done_and_skips_empty_deltas():
     client = _client_with_transport(handler)
 
     assert list(client.chat_stream(system="sys", user="hi")) == ["a", "b"]
+
+
+def _capturing(default_body):
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        if body.get("stream"):
+            return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n')
+        return httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}]})
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    return LlamaClient(base_url="http://t:8080", http_client=http_client, default_body=default_body), sent
+
+
+def test_default_body_switches_thinking_off_on_chat_and_stream():
+    from app.summarization.llm_client import text_client_defaults
+
+    client, sent = _capturing(text_client_defaults(thinking=False))
+    client.chat("s", "u")
+    list(client.chat_stream("s", "u"))
+    assert all(b["chat_template_kwargs"] == {"enable_thinking": False} for b in sent)
+
+
+def test_a_caller_body_wins_over_the_default():
+    from app.summarization.llm_client import text_client_defaults
+
+    client, sent = _capturing(text_client_defaults(thinking=False))
+    client.chat("s", "u", extra_body={"chat_template_kwargs": {"enable_thinking": True}})
+    assert sent[0]["chat_template_kwargs"] == {"enable_thinking": True}
+
+
+def test_thinking_on_adds_nothing():
+    from app.summarization.llm_client import text_client_defaults
+
+    client, sent = _capturing(text_client_defaults(thinking=True))
+    client.chat("s", "u")
+    assert "chat_template_kwargs" not in sent[0]

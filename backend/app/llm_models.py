@@ -51,7 +51,9 @@ def _is_text_model(entry: dict) -> bool:
 
 
 def _is_loaded(entry: dict) -> bool:
-    return (entry.get("status") or {}).get("value") == "loaded"
+    # A plain llama-server (not router mode) serves one model and reports no status: it is loaded.
+    status = entry.get("status")
+    return status is None or status.get("value") == "loaded"
 
 
 def list_text_models(client: httpx.Client | None = None) -> list[dict]:
@@ -82,6 +84,72 @@ def active_text_model() -> str:
 
 def forget_active_text_model() -> None:
     _active.update(name=None, at=0.0)
+
+
+# What the user is told when a question needs the chat model and there is none to answer it.
+MODEL_SERVER_OFFLINE_MESSAGE = (
+    "The AI model server can't be reached, so no answer can be written. "
+    "Check that llama-server is running (LLAMA_TEXT_URL), then ask again."
+)
+NO_MODEL_LOADED_MESSAGE = (
+    "No chat model is loaded, so no answer can be written. "
+    "Load one from the model menu at the top right, then ask again."
+)
+NO_TEXT_MODELS_MESSAGE = "The AI model server has no chat model set up, so no answer can be written."
+EMBEDDING_OFFLINE_MESSAGE = (
+    "The embedding model server can't be reached, so your documents can't be searched. "
+    "Check that it is running (LLAMA_EMBED_URL), then ask again."
+)
+
+
+class ModelUnavailable(Exception):
+    """A question needs the chat model and it cannot answer. str(err) is the message for the user."""
+
+
+def check_text_model(client: httpx.Client) -> str | None:
+    """None when a chat request can be answered, else the message for the user.
+
+    A request can be answered when a text model is loaded, or when LLAMA_TEXT_MODEL names a text
+    model the router knows (the router loads it on demand, which is how chat has always worked)."""
+    try:
+        models = list_text_models(client)
+    except ModelServerError:
+        return MODEL_SERVER_OFFLINE_MESSAGE
+    if not models:
+        return NO_TEXT_MODELS_MESSAGE
+    if any(m["loaded"] for m in models):
+        return None
+    if settings.llama_text_model in {m["id"] for m in models}:
+        return None
+    return NO_MODEL_LOADED_MESSAGE
+
+
+def text_model_problem() -> str | None:
+    """check_text_model against the configured server, with a short timeout: this runs before every
+    question that needs the model, so an unreachable server must fail fast."""
+    with httpx.Client(timeout=5) as client:
+        return check_text_model(client)
+
+
+def explain_model_error(err: BaseException) -> str | None:
+    """A plain message for an error raised while talking to the text or embedding server, or None
+    when the error came from somewhere else (it is then shown as it is)."""
+    if not isinstance(err, httpx.HTTPError):
+        return None
+    try:
+        url = str(err.request.url)
+    except RuntimeError:  # an error built without a request
+        return None
+    text_base = settings.llama_text_url.rstrip("/")
+    embed_base = settings.llama_embed_url.rstrip("/")
+    if embed_base and url.startswith(embed_base) and not url.startswith(text_base):
+        return EMBEDDING_OFFLINE_MESSAGE if isinstance(err, httpx.TransportError) else None
+    if not url.startswith(text_base):
+        return None
+    if isinstance(err, httpx.TransportError):
+        return MODEL_SERVER_OFFLINE_MESSAGE
+    # The server answered with an error: most often the model is not loaded (or failed to load).
+    return text_model_problem() or f"The chat model refused the request ({err}). Try again, or load another model."
 
 
 def _check_text_model(http: httpx.Client, model_id: str) -> None:

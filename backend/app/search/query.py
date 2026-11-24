@@ -19,6 +19,7 @@ from app.config import settings
 from app.search.answer_spec import AnswerSpec
 from app.search.ask import GROUNDED_SYSTEM_PROMPT, NOT_FOUND_MESSAGE, answer_grounded, build_context
 from app.search.correlate import (
+    COMPARE_MIN_SCORE,
     CorrelationReport,
     CrossDocResult,
     StatisticalResult,
@@ -44,6 +45,10 @@ class LLMClient(Protocol):
 # stays blank and the empty answer is saved to history.
 EMPTY_ANSWER_MESSAGE = "The model didn't return an answer. Please try again."
 
+# Below this best-passage score a folder or library search says "not found" (attached files never do,
+# see app/search/scoped_retrieval.py).
+SIMILARITY_THRESHOLD = 0.3
+
 
 def _stream_answer(llm: LLMClient, system: str, user: str) -> "Iterator[StreamEvent]":
     produced = False
@@ -58,6 +63,23 @@ CHAT_SYSTEM_PROMPT = (
     "You are a helpful assistant. Answer directly and conversationally — "
     "there is no document corpus attached to this question."
 )
+
+# DOCUMENTS_ONLY (the default): Docent works with the user's documents and nothing else.
+DOCUMENTS_ONLY_CHAT_PROMPT = (
+    "You are Docent, an assistant that works only with the user's own documents. No documents were "
+    "searched for this message.\n"
+    "- Reply briefly and warmly to greetings, thanks and questions about how to use Docent (choose a "
+    "folder under Scope or attach files, then ask; the toggles above the input build a full report, a "
+    "spreadsheet, a comparison of documents, or edit a file).\n"
+    "- Never answer factual, general-knowledge or current-events questions from your own knowledge, and "
+    "never claim to search the web. Say that you answer only from the user's documents, and ask them to "
+    "choose a folder under Scope or attach the files to search.\n"
+    "- Never invent the contents of a document."
+)
+
+
+def chat_system_prompt() -> str:
+    return DOCUMENTS_ONLY_CHAT_PROMPT if settings.documents_only else CHAT_SYSTEM_PROMPT
 
 
 @dataclass(frozen=True)
@@ -101,7 +123,7 @@ def stream_query(
     tables: dict[str, pd.DataFrame],
     llm: LLMClient,
     chat_only: bool = False,
-    similarity_threshold: float = 0.3,
+    similarity_threshold: float = SIMILARITY_THRESHOLD,
     spec: AnswerSpec | None = None,
     compare: bool = False,
     compare_chunks: list[RetrievedChunk] | None = None,
@@ -126,7 +148,7 @@ def stream_query(
     ungrounded answer)."""
     if chat_only:
         yield {"event": "meta", "data": {"sources": [], "grounded": False}}
-        yield from _stream_answer(llm, CHAT_SYSTEM_PROMPT, question)
+        yield from _stream_answer(llm, chat_system_prompt(), question)
         yield {"event": "extra", "data": {"cross_doc": None, "statistical": None}}
         return
 
@@ -165,7 +187,9 @@ def stream_query(
         pool = compare_chunks if compare_chunks is not None else chunks
         passages = best_passages_per_file(pool, settings.correlate_max_files)
         statistical = statistical_correlate(question, tables, llm) if tables else None
-        report = CorrelationReport(question, compare_documents(question, passages, llm), statistical)
+        # attached files (threshold 0) are compared however weakly a passage matched; see scoped_retrieval
+        cross_doc = compare_documents(question, passages, llm, min_score=min(similarity_threshold, COMPARE_MIN_SCORE))
+        report = CorrelationReport(question, cross_doc, statistical)
     else:
         report = correlate(question, chunks, tables, llm, cross_doc_enabled=False)
     yield {
@@ -184,7 +208,7 @@ def run_chat(question: str, llm: LLMClient) -> QueryResult:
     shape as run_query so the dashboard's result card doesn't need a
     special case: grounded is always False here and sources/cross_doc/
     statistical are always empty, since there's nothing to cite."""
-    answer = llm.chat(system=CHAT_SYSTEM_PROMPT, user=question)
+    answer = llm.chat(system=chat_system_prompt(), user=question)
     return QueryResult(
         question=question,
         answer=answer,

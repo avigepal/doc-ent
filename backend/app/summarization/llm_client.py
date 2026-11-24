@@ -23,6 +23,7 @@ class LlamaClient:
         model: str = "local",
         timeout: float = 120.0,
         api_key: str | None = None,
+        default_body: dict | None = None,
     ):
         self._base_url = base_url.rstrip("/")
         self._client = http_client or httpx.Client(timeout=timeout)
@@ -30,9 +31,14 @@ class LlamaClient:
         # whichever model is loaded (see app.llm_models.active_text_model).
         self._model = model
         self._api_key = api_key
+        # Fields every chat request gets unless the caller sets them itself (see text_client_defaults).
+        self._default_body = default_body or {}
 
     def _model_name(self) -> str:
         return self._model() if callable(self._model) else self._model
+
+    def _with_defaults(self, extra_body: dict | None) -> dict:
+        return {**self._default_body, **(extra_body or {})}
 
     def chat(
         self,
@@ -57,8 +63,7 @@ class LlamaClient:
         }
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
-        if extra_body:
-            body.update(extra_body)
+        body.update(self._with_defaults(extra_body))
         response = self._client.post(
             f"{self._base_url}/v1/chat/completions",
             json=body,
@@ -124,8 +129,7 @@ class LlamaClient:
             "temperature": temperature,
             "stream": True,
         }
-        if extra_body:
-            body.update(extra_body)
+        body.update(self._with_defaults(extra_body))
         with self._client.stream(
             "POST",
             f"{self._base_url}/v1/chat/completions",
@@ -142,3 +146,8 @@ class LlamaClient:
                 delta = json.loads(payload)["choices"][0]["delta"].get("content")
                 if delta:
                     yield delta
+
+
+def text_client_defaults(thinking: bool) -> dict:
+    """The default body for the text model's client: thinking switched off unless asked for."""
+    return {} if thinking else {"chat_template_kwargs": {"enable_thinking": False}}

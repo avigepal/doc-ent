@@ -184,10 +184,13 @@ def statistical_correlate(
 # (and doubles the latency), so it's opt-in by wording.
 _COMPARISON_CUES = re.compile(
     r"\b(?:compar\w*|versus|vs\.?|differ\w*|contradict\w*|conflict\w*|disagree\w*|inconsisten\w*|"
-    r"consisten\w*|relationship\w*|relat(?:e|es|ed|ing)\b|correlat\w*|trends?|similar\w*|in common|"
-    r"across\s+(?:the\s+|all\s+|these\s+|my\s+)?(?:documents?|files?|sources?)|"
-    r"between\s+(?:the\s+|these\s+)?(?:documents?|files?|sources?)|"
-    r"(?:both|each|every)\s+(?:of\s+the\s+)?(?:documents?|files?|sources?))",
+    r"consisten\w*|discrepanc\w*|mismatch\w*|overlap\w*|"
+    r"relationship\w*|relat(?:e|es|ed|ing)\b|correlat\w*|trends?|similar\w*|in common|"
+    r"across\s+(?:the\s+|all\s+|these\s+|my\s+)?(?:documents?|docs?|files?|sources?|reports?)|"
+    r"between\s+(?:the\s+|these\s+)?(?:two\s+)?(?:documents?|docs?|files?|sources?|reports?)|"
+    r"(?:both|each|every)\s+(?:of\s+)?(?:the\s+|these\s+|my\s+)?(?:two\s+)?"
+    r"(?:documents?|docs?|files?|sources?|reports?)|"
+    r"the\s+two\s+(?:documents?|docs?|files?|sources?|reports?))",
     re.IGNORECASE,
 )
 

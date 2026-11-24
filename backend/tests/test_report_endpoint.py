@@ -325,3 +325,26 @@ def test_a_report_nobody_picks_up_is_run_in_the_request(client, monkeypatch):
     assert store.job.state == "cancelled"
     assert "".join(d["text"] for n, d in events if n == "token") == "The full report."
     assert client.record_query.call_args.kwargs["route"] == "report"
+
+
+def test_no_chat_model_is_reported_plainly_before_anything_runs(client, monkeypatch):
+    from app import llm_models
+
+    monkeypatch.setattr(main, "_text_model_problem", lambda: llm_models.NO_MODEL_LOADED_MESSAGE)
+    monkeypatch.setattr(report, "load_report_documents", MagicMock(side_effect=AssertionError("must not load")))
+    events = _post(client, question="full report", mode="report", folders=["cvs"])
+    assert events[-1] == ("error", {"message": llm_models.NO_MODEL_LOADED_MESSAGE, "code": "model_unavailable"})
+    assert client.llm.calls == []
+    client.record_query.assert_not_called()
+
+
+def test_a_keyword_lookup_still_works_without_a_model(client, monkeypatch):
+    monkeypatch.setattr(main, "_text_model_problem", MagicMock(side_effect=AssertionError("model checked")))
+    monkeypatch.setattr(main, "_catalog_answer", MagicMock(return_value=None))
+    import app.search.keyword as keyword
+
+    monkeypatch.setattr(
+        keyword, "keyword_events", lambda *a, **k: iter([{"event": "meta", "data": {"sources": [], "grounded": False}}])
+    )
+    events = _post(client, question="mac")
+    assert [name for name, _ in events if name == "error"] == []

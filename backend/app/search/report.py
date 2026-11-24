@@ -20,6 +20,7 @@ events so the dashboard can show progress while the documents are read.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -32,6 +33,8 @@ from sqlalchemy.orm import Session
 from app.models import ChunkRecord, FileRecord
 from app.search.pgvector_retrieval import file_filter_conditions
 from app.search.query import StreamEvent, _stream_answer
+
+logger = logging.getLogger(__name__)
 
 # Reading is note-taking, not reasoning: switch a reasoning model's thinking off
 # so each batch costs seconds, not a thinking session.
@@ -240,6 +243,17 @@ def _status(text: str) -> StreamEvent:
     return {"event": "status", "data": {"text": text}}
 
 
+READ_ATTEMPTS = 2
+
+
+def unread_note(unread: list[str]) -> str:
+    """The line added under a report when part of some documents could not be read."""
+    if not unread:
+        return ""
+    shown = ", ".join(unread[:5]) + (f" and {len(unread) - 5} more" if len(unread) > 5 else "")
+    return f"\n\n_Part of {shown} could not be read by the model, so this report may miss what it says. Regenerate to try again._"
+
+
 def _nothing_to_report(message: str) -> Iterator[StreamEvent]:
     yield {"event": "meta", "data": {"sources": [], "grounded": False}}
     yield {"event": "token", "data": {"text": message}}
@@ -259,6 +273,8 @@ def _gather_notes(
     exact request and text come from the store; the rest are read, up to
     `limits.parallel` pieces at a time, and saved as each finishes."""
     key = request_key(request)
+    failures: list[Exception] = []
+    unread: list[str] = []  # documents with a part the model could not read
     notes: dict[str, str] = {}  # path -> notes ("" = nothing relevant)
     saved = 0
     pieces: list[tuple[int, int, str]] = []  # (document, part, text) still to read
@@ -281,34 +297,48 @@ def _gather_notes(
     if pieces:
         replies: dict[int, dict[int, str]] = {index: {} for index in parts_needed}
 
-        def read(piece: tuple[int, int, str]) -> tuple[int, int, str]:
+        def read(piece: tuple[int, int, str]) -> tuple[int, int, str | None]:
+            # One failed call (a timeout, a busy server) must not lose the whole report: try again
+            # once, then give up on this part only. None marks a part that could not be read.
             index, part, batch = piece
-            reply = llm.chat(
-                MAP_SYSTEM_PROMPT,
-                f"Request: {request}\n\nDocument: {documents[index].name}\n\n{batch}",
-                temperature=0.1,
-                max_tokens=NOTES_MAX_TOKENS,
-                extra_body=_NO_THINKING,
-            )
-            return index, part, reply
+            for attempt in range(READ_ATTEMPTS):
+                try:
+                    reply = llm.chat(
+                        MAP_SYSTEM_PROMPT,
+                        f"Request: {request}\n\nDocument: {documents[index].name}\n\n{batch}",
+                        temperature=0.1,
+                        max_tokens=NOTES_MAX_TOKENS,
+                        extra_body=_NO_THINKING,
+                    )
+                    return index, part, reply
+                except Exception as err:
+                    logger.warning("report: reading %s part %d failed (attempt %d)", documents[index].name, part, attempt + 1, exc_info=True)
+                    failures.append(err)
+            return index, part, None
 
         executor = ThreadPoolExecutor(max_workers=max(1, min(limits.parallel, len(pieces))))
         try:
             futures = [executor.submit(read, piece) for piece in pieces]
             for done, future in enumerate(as_completed(futures), start=1):
                 index, part, reply = future.result()
-                replies[index][part] = reply
+                replies[index][part] = reply or ""
                 doc = documents[index]
+                if reply is None and doc.name not in unread:
+                    unread.append(doc.name)
                 yield _status(f"Reading your documents… {done} of {len(pieces)} parts done ({doc.name})")
                 if len(replies[index]) == parts_needed[index]:
-                    ordered = [r.strip() for _, r in sorted(replies[index].items()) if not is_nothing(r)]
+                    ordered = [r.strip() for _, r in sorted(replies[index].items()) if r and not is_nothing(r)]
                     notes[doc.path] = "\n".join(ordered)
                     # saved here, in this thread: the database session isn't shared with the readers
-                    if store is not None and doc.file_id is not None:
+                    # (not when a part failed: the next run must read it again)
+                    if store is not None and doc.file_id is not None and doc.name not in unread:
                         store.put(doc.file_id, key, doc.content_hash, notes[doc.path])
         finally:
             # a stopped report must not keep starting new reads
             executor.shutdown(wait=False, cancel_futures=True)
+
+    if pieces and len(unread) == len(parts_needed) and not saved and failures:
+        raise failures[-1]  # nothing could be read at all: report the model's error, not an empty report
 
     with_notes: dict[str, str] = {}
     names: dict[str, str] = {}
@@ -317,7 +347,7 @@ def _gather_notes(
         if notes.get(doc.path):
             with_notes[doc.path] = notes[doc.path]
             names[doc.path] = doc.name
-        else:
+        elif doc.name not in unread:
             empty.append(doc.name)
 
     # Too much for one prompt: shorten the longest notes, keeping every fact...
@@ -339,7 +369,7 @@ def _gather_notes(
         if sum(len(t) for t in with_notes.values()) > limits.notes_chars:
             blocks = [f"[{i}] {names[path]}\n{text}" for i, (path, text) in enumerate(with_notes.items(), start=1)]
             merged = yield from _merge_layers(blocks, llm, limits)
-    return with_notes, names, empty, merged
+    return with_notes, names, empty, merged, unread
 
 
 def group_blocks(blocks: list[str], max_chars: int) -> list[list[str]]:
@@ -411,15 +441,17 @@ def report_events(
         yield from _nothing_to_report(problem)
         return
 
-    notes, names, empty, merged = yield from _gather_notes(request, documents, llm, limits, store)
+    notes, names, empty, merged, unread = yield from _gather_notes(request, documents, llm, limits, store)
     if not notes:
-        yield from _nothing_to_report(NOTHING_RELEVANT_MESSAGE.format(count=len(documents)))
+        yield from _nothing_to_report(NOTHING_RELEVANT_MESSAGE.format(count=len(documents)) + unread_note(unread))
         return
 
     yield _status("Writing the report…")
     yield {"event": "meta", "data": {"sources": list(notes), "grounded": True}}
     prompt = notes_prompt(request, {names[p]: t for p, t in notes.items()}, empty, merged)
     yield from _stream_answer(llm, REPORT_SYSTEM_PROMPT + prompt_extra, prompt)
+    if unread:
+        yield {"event": "token", "data": {"text": unread_note(unread)}}
     yield {"event": "extra", "data": {"cross_doc": None, "statistical": None}}
 
 
@@ -443,9 +475,9 @@ def refine_events(
         yield from _nothing_to_report(problem)
         return
 
-    notes, names, empty, merged = yield from _gather_notes(request, documents, llm, limits, store)
+    notes, names, empty, merged, unread = yield from _gather_notes(request, documents, llm, limits, store)
     if not notes:
-        yield from _nothing_to_report(NOTHING_RELEVANT_MESSAGE.format(count=len(documents)))
+        yield from _nothing_to_report(NOTHING_RELEVANT_MESSAGE.format(count=len(documents)) + unread_note(unread))
         return
 
     yield _status("Updating the report…")
@@ -456,6 +488,8 @@ def refine_events(
         + notes_prompt(request, {names[p]: t for p, t in notes.items()}, empty, merged)
     )
     yield from _stream_answer(llm, REFINE_SYSTEM_PROMPT, prompt)
+    if unread:
+        yield {"event": "token", "data": {"text": unread_note(unread)}}
     yield {"event": "extra", "data": {"cross_doc": None, "statistical": None}}
 
 

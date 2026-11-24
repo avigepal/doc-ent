@@ -331,3 +331,60 @@ def test_a_direct_chat_has_no_documents_to_build_a_spreadsheet_from(client):
     assert not any(name == "file" for name, _ in events)
     text = "".join(data["text"] for name, data in events if name == "token")
     assert text == report.NO_DOCUMENTS_MESSAGE
+
+
+# ---------- columns the user typed in the spreadsheet options ----------
+
+
+class NoPlanLLM(FakeLLM):
+    def chat(self, system, user, temperature=0.2, **kwargs):
+        assert system != spreadsheet.PLAN_SYSTEM_PROMPT, "the model was asked to plan"
+        return super().chat(system, user, temperature, **kwargs)
+
+
+def _run_with(request, documents, llm, tmp_path, columns, rows):
+    published = []
+
+    def publish(path, source):
+        published.append(path)
+        return {"id": 7, "name": path.name, "fmt": "xlsx", "size_bytes": 1, "source": source, "download_path": "x"}
+
+    events = list(
+        spreadsheet_events(request, documents, llm, LIMITS, tmp_path / "out", publish, columns=columns, one_row_per=rows)
+    )
+    return events, published
+
+
+def test_typed_columns_and_row_choice_are_used_exactly_without_asking_the_model(tmp_path):
+    llm = NoPlanLLM({"inv1.pdf": [{"total": "5", "VENDOR": "Acme"}]})
+    events, published = _run_with("anything", [_doc("inv1.pdf", "t")], llm, tmp_path, [" Vendor ", "Total", "vendor"], "item")
+
+    sheet = load_workbook(published[0]).active
+    assert [c.value for c in sheet[1]] == ["Source", "Vendor", "Total"]  # in order, cleaned, no duplicate
+    assert [c.value for c in sheet[2]] == ["inv1.pdf", "Acme", 5]
+    _, user = llm.extract_calls[0]
+    assert "Rows: one per item" in user
+
+
+def test_typed_columns_with_rows_left_to_the_model_keep_the_typed_columns(tmp_path):
+    plan = {"sheet": "People", "one_row_per": "document", "columns": [{"name": "Something else"}]}
+    llm = FakeLLM({"cv.pdf": [{"Name": "Asha"}]}, plan=plan)
+    events, published = _run_with("people", [_doc("cv.pdf", "t")], llm, tmp_path, ["Name"], None)
+
+    sheet = load_workbook(published[0])["People"]
+    assert [c.value for c in sheet[1]] == ["Source", "Name"]
+    assert "Rows: one per document" in llm.extract_calls[0][1]
+
+
+def test_blank_typed_columns_fall_back_to_the_model_plan(tmp_path):
+    llm = FakeLLM({"inv1.pdf": [{"Invoice no": "A-1", "Date": "2024-01-05", "Total": "10"}]})
+    events, published = _run_with("every invoice", [_doc("inv1.pdf", "t")], llm, tmp_path, ["  ", ""], None)
+    assert published and [c.value for c in load_workbook(published[0]).active[1]] == ["Source", "Invoice no", "Date", "Total"]
+
+
+def test_the_endpoint_passes_the_typed_columns(client):
+    events = _stream(
+        client, question="x", mode="spreadsheet", folders=["finance"], sheet_columns=["Total"], sheet_rows="item"
+    )
+    assert any(name == "file" for name, _ in events)
+    assert "1 row and 2 columns (Source, Total)" in "".join(d["text"] for n, d in events if n == "token")

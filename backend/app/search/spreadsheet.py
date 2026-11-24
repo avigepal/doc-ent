@@ -135,6 +135,16 @@ def parse_plan(data: dict) -> SheetPlan | None:
     return SheetPlan(sheet=" ".join(sheet.split())[:31] or "Data", one_row_per=one_row_per, columns=columns)
 
 
+def user_plan(columns: list[str] | None, one_row_per: str | None) -> SheetPlan | None:
+    """The plan from the columns the user typed, or None when they typed none. one_row_per is ""
+    when the user left it to the model."""
+    plan = parse_plan({"columns": [c for c in (columns or []) if isinstance(c, str)]})
+    if plan is None:
+        return None
+    rows = one_row_per if one_row_per in ("document", "item") else ""
+    return SheetPlan(sheet="Data", one_row_per=rows, columns=plan.columns)
+
+
 # ---------- reading rows out of a reply ----------
 
 
@@ -235,18 +245,36 @@ def spreadsheet_events(
     limits: ReportLimits,
     out_dir: Path,
     publish: Publish,
+    columns: list[str] | None = None,
+    one_row_per: str | None = None,
 ) -> Iterator[StreamEvent]:
     """Events for the chat: status lines while it works, a `file` event for the workbook, then the
-    reply (a short summary and a preview of the first rows)."""
+    reply (a short summary and a preview of the first rows).
+
+    `columns` and `one_row_per` ("document" or "item") are what the user set in the dashboard's
+    spreadsheet options. Columns given there are used exactly, in that order; the model is then only
+    asked what a row is, and only when the user left that to it."""
     yield {"event": "meta", "data": {"sources": [d.path for d in documents], "grounded": True}}
 
-    yield _status("Working out the columns…")
-    try:
-        plan = parse_plan(chat_json(llm, PLAN_SYSTEM_PROMPT, f"Request: {request}", temperature=0.1))
-    except Exception as exc:
-        logger.warning("planning the spreadsheet failed", exc_info=True)
-        yield from _message(f"I couldn't work out the columns for that request ({exc}). Try listing them, for example “invoice number, date and total”.")
-        return
+    plan = user_plan(columns, one_row_per)
+    if plan is None or plan.one_row_per == "":
+        yield _status("Working out the columns…")
+        try:
+            planned = parse_plan(chat_json(llm, PLAN_SYSTEM_PROMPT, f"Request: {request}", temperature=0.1))
+        except Exception as exc:
+            logger.warning("planning the spreadsheet failed", exc_info=True)
+            if plan is None:
+                yield from _message(f"I couldn't work out the columns for that request ({exc}). Try listing them, for example “invoice number, date and total”.")
+                return
+            planned = None
+        if plan is None:
+            plan = planned
+        else:  # the user's columns, the model's choice of what a row is (one per item if it can't say)
+            plan = SheetPlan(
+                sheet=planned.sheet if planned else plan.sheet,
+                one_row_per=planned.one_row_per if planned else "item",
+                columns=plan.columns,
+            )
     if plan is None:
         yield from _message(NO_COLUMNS_MESSAGE)
         return
@@ -383,4 +411,13 @@ def spreadsheet_stream(session, payload) -> Iterator[StreamEvent]:
         yield from _nothing_to_report(problem)
         return
     out_dir = Path(settings.data_dir) / "outputs" / uuid.uuid4().hex
-    yield from spreadsheet_events(payload.question, documents, _text_llm, limits, out_dir, publish)
+    yield from spreadsheet_events(
+        payload.question,
+        documents,
+        _text_llm,
+        limits,
+        out_dir,
+        publish,
+        columns=getattr(payload, "sheet_columns", None),
+        one_row_per=getattr(payload, "sheet_rows", None),
+    )

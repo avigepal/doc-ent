@@ -250,6 +250,8 @@ export const api = {
       // "report_confirmed": a report over a big folder after the user saw the plan and pressed "Read them all"
       // "spreadsheet": read every document in scope for the rows the message asks for and build an .xlsx
       mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed";
+      // the Spreadsheet toggle's options: columns used exactly as typed, and what a row is
+      sheet?: { columns: string[]; rows?: "document" | "item" };
     } = {},
     handlers: {
       onMeta?: (meta: { sources: string[]; grounded: boolean }) => void;
@@ -291,6 +293,8 @@ export const api = {
         before_history_id: options.beforeHistoryId ?? null,
         mode: options.mode === "report_confirmed" ? "report" : (options.mode ?? null),
         confirm_report: options.mode === "report_confirmed",
+        sheet_columns: options.sheet?.columns.length ? options.sheet.columns : null,
+        sheet_rows: options.sheet?.rows ?? null,
       }),
     });
 

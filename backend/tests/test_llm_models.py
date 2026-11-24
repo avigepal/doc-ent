@@ -95,3 +95,76 @@ def test_unreachable_server_is_a_model_server_error():
     client = httpx.Client(transport=httpx.MockTransport(refuse))
     with pytest.raises(llm_models.ModelServerError):
         llm_models.list_text_models(client)
+
+
+# --- whether a question can be answered at all (check_text_model / explain_model_error) ---
+
+
+def _refusing_client() -> httpx.Client:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    return httpx.Client(transport=httpx.MockTransport(refuse))
+
+
+def test_a_loaded_text_model_can_answer():
+    server = FakeServer([_entry("Qwen3.8", "loaded"), _entry("Qwen3-Embedding-4B", "loaded", ["x", "--embeddings"])])
+    assert llm_models.check_text_model(server.client()) is None
+
+
+def test_a_loaded_embedding_model_alone_is_not_a_chat_model(monkeypatch):
+    monkeypatch.setattr(llm_models.settings, "llama_text_model", "not-on-this-server")
+    server = FakeServer([_entry("Qwen3.8", "unloaded"), _entry("Qwen3-Embedding-4B", "loaded", ["x", "--embeddings"])])
+    assert llm_models.check_text_model(server.client()) == llm_models.NO_MODEL_LOADED_MESSAGE
+
+
+def test_nothing_loaded_but_the_configured_model_is_known_lets_the_router_load_it(monkeypatch):
+    monkeypatch.setattr(llm_models.settings, "llama_text_model", "Qwen3.8")
+    server = FakeServer([_entry("Qwen3.8", "unloaded")])
+    assert llm_models.check_text_model(server.client()) is None
+
+
+def test_an_unreachable_server_says_so():
+    assert llm_models.check_text_model(_refusing_client()) == llm_models.MODEL_SERVER_OFFLINE_MESSAGE
+
+
+def test_a_server_with_no_chat_models_says_so():
+    server = FakeServer([_entry("Qwen3-Embedding-4B", "loaded", ["x", "--embeddings"])])
+    assert llm_models.check_text_model(server.client()) == llm_models.NO_TEXT_MODELS_MESSAGE
+
+
+def test_a_plain_llama_server_without_status_counts_as_loaded():
+    # not router mode: one model, no "status" field
+    server = FakeServer([{"id": "model.gguf", "object": "model"}])
+    assert llm_models.list_text_models(server.client()) == [{"id": "model.gguf", "loaded": True}]
+    assert llm_models.check_text_model(server.client()) is None
+
+
+def test_a_connection_error_to_the_text_server_is_explained(monkeypatch):
+    monkeypatch.setattr(llm_models.settings, "llama_text_url", "http://text:8080")
+    monkeypatch.setattr(llm_models.settings, "llama_embed_url", "http://embed:8080")
+    request = httpx.Request("POST", "http://text:8080/v1/chat/completions")
+    err = httpx.ConnectError("refused", request=request)
+    assert llm_models.explain_model_error(err) == llm_models.MODEL_SERVER_OFFLINE_MESSAGE
+
+
+def test_a_connection_error_to_the_embedding_server_is_explained(monkeypatch):
+    monkeypatch.setattr(llm_models.settings, "llama_text_url", "http://text:8080")
+    monkeypatch.setattr(llm_models.settings, "llama_embed_url", "http://embed:8080")
+    request = httpx.Request("POST", "http://embed:8080/v1/embeddings")
+    err = httpx.ConnectError("refused", request=request)
+    assert llm_models.explain_model_error(err) == llm_models.EMBEDDING_OFFLINE_MESSAGE
+
+
+def test_a_refused_chat_request_reports_the_missing_model(monkeypatch):
+    monkeypatch.setattr(llm_models.settings, "llama_text_url", "http://text:8080")
+    monkeypatch.setattr(llm_models, "text_model_problem", lambda: llm_models.NO_MODEL_LOADED_MESSAGE)
+    request = httpx.Request("POST", "http://text:8080/v1/chat/completions")
+    err = httpx.HTTPStatusError("400", request=request, response=httpx.Response(400, request=request))
+    assert llm_models.explain_model_error(err) == llm_models.NO_MODEL_LOADED_MESSAGE
+
+
+def test_errors_from_elsewhere_are_left_alone():
+    assert llm_models.explain_model_error(ValueError("bad")) is None
+    request = httpx.Request("GET", "http://docling:5001/v1/convert")
+    assert llm_models.explain_model_error(httpx.ConnectError("refused", request=request)) is None

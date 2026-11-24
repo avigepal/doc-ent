@@ -36,6 +36,8 @@ import {
   type QueryResult,
 } from "../api/client";
 import { ModeToggle } from "../components/ModeToggle";
+import { SpreadsheetOptions } from "../components/SpreadsheetOptions";
+import { sheetOptions, type SheetOptions, type SheetRows } from "../sheetOptions";
 import { SIDEBAR_LEFT, useSidebar } from "../sidebarState";
 import { AttachmentTray, STAGE_LABEL, isPending, type Attachment } from "../components/AttachmentTray";
 import { ResultCard, shortenSource } from "../components/ResultCard";
@@ -62,6 +64,29 @@ const QUEUED_HINT_AFTER_S = 60;
 // chat) still shows them. Only id, name and attach time are stored; the live status is
 // re-fetched, which also drops files a new chat has since deleted.
 const attachmentsKey = (conversationId: string) => `doc:attachments:${conversationId}`;
+
+// The chat (and its scope) last open on Ask. Coming back to Ask from another page lands on a bare
+// /ask, which reopens this chat -- with its attached files -- instead of starting a new one. Only
+// "New chat" (/ask?new=1) starts a new chat and clears the uploads.
+const LAST_ASK_KEY = "doc:last-ask";
+
+function loadLastAsk(): URLSearchParams | null {
+  try {
+    const raw = localStorage.getItem(LAST_ASK_KEY);
+    const params = raw ? new URLSearchParams(raw) : null;
+    return params?.get("c") ? params : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastAsk(params: URLSearchParams) {
+  try {
+    localStorage.setItem(LAST_ASK_KEY, params.toString());
+  } catch {
+    // storage unavailable: coming back to Ask just starts a new chat
+  }
+}
 
 function loadAttachments(conversationId: string): Attachment[] {
   try {
@@ -306,6 +331,8 @@ export function Ask() {
       route?: string;
       /** The user pressed Stop before the reply finished. */
       stopped?: boolean;
+      /** Why no reply could be written (no chat model, server unreachable, ...), shown on the card. */
+      failure?: string;
       /** Related questions for this answer are being thought of. */
       suggesting?: boolean;
     }[]
@@ -334,6 +361,9 @@ export function Ask() {
   const [editMode, setEditMode] = useState(false);
   // The Spreadsheet toggle: the next message says what to collect from the documents into an .xlsx.
   const [sheetMode, setSheetMode] = useState(false);
+  // the Spreadsheet toggle's options; kept after sending, so the next sheet can reuse them
+  const [sheetColumns, setSheetColumns] = useState("");
+  const [sheetRows, setSheetRows] = useState<SheetRows>("");
   // The Correlate toggle: the next message's answer also compares the documents it drew on, across each other.
   const [correlateMode, setCorrelateMode] = useState(false);
   // something to read: files attached to this chat, or a folder / everything under Scope
@@ -369,15 +399,28 @@ export function Ask() {
   // "start" a chat, it just becomes real the moment the first question
   // is recorded under it. Sidebar.tsx's "New chat" link is just a link
   // to bare /ask, which lands here again and repeats this.
+  const startNewChat = searchParams.get("new") === "1";
   useEffect(() => {
-    if (conversationId) return;
-    // A new chat starts with no attachments: uploads belong to the chat they
-    // were added in, so the uploads folder is emptied here.
-    api.clearUploads().catch(() => {});
+    if (conversationId && !startNewChat) {
+      saveLastAsk(searchParams);
+      return;
+    }
+    if (!startNewChat) {
+      // back on Ask from another page: reopen the chat that was open, attachments and all
+      const last = loadLastAsk();
+      if (last) {
+        setSearchParams(last, { replace: true });
+        return;
+      }
+    }
+    // "New chat": starts with no attachments. Uploads belong to the chat they were
+    // added in, so the uploads folder is emptied here (and only here).
+    if (startNewChat) api.clearUploads().catch(() => {});
     const next = new URLSearchParams(searchParams);
+    next.delete("new");
     next.set("c", crypto.randomUUID());
     setSearchParams(next, { replace: true });
-  }, [conversationId, searchParams, setSearchParams]);
+  }, [conversationId, startNewChat, searchParams, setSearchParams]);
 
   // Restore this conversation's thread from server-side history —
   // otherwise it's only in-memory and would vanish on every refresh or
@@ -405,6 +448,12 @@ export function Ask() {
   useEffect(() => {
     attachmentsRef.current = attachments;
   }, [attachments]);
+
+  // The chat on screen now; an upload that finishes after a switch must not land in the new chat.
+  const conversationRef = useRef(conversationId);
+  useEffect(() => {
+    conversationRef.current = conversationId;
+  }, [conversationId]);
 
   // Every change goes through here so it is also saved for this chat.
   const updateAttachments = (change: (prev: Attachment[]) => Attachment[]) => {
@@ -491,6 +540,7 @@ export function Ask() {
       return;
     }
 
+    const chatId = conversationId;
     setUploading(true);
     setUploadError(skipped.length > 0 ? skippedMessage(skipped) : null);
     try {
@@ -501,13 +551,22 @@ export function Ask() {
       }
       // the status call gives each new file's name and first stage
       const status = await api.uploadStatus(r.file_ids);
-      updateAttachments((prev) => {
+      const added: Attachment[] = status.files.map((f) => ({
+        id: f.id,
+        name: f.name,
+        stage: f.stage,
+        detail: f.detail,
+        addedAt: Date.now(),
+      }));
+      const merge = (prev: Attachment[]) => {
         const known = new Set(prev.map((a) => a.id));
-        const added = status.files
-          .filter((f) => !known.has(f.id))
-          .map((f) => ({ id: f.id, name: f.name, stage: f.stage, detail: f.detail, addedAt: Date.now() }));
-        return [...prev, ...added];
-      });
+        return [...prev, ...added.filter((a) => !known.has(a.id))];
+      };
+      // Saved for the chat the files were added in straight away: if the user has gone to another
+      // page (or chat) meanwhile, the files are still there when they come back.
+      if (chatId) saveAttachments(chatId, merge(loadAttachments(chatId)));
+      if (conversationRef.current !== chatId) return;
+      updateAttachments(merge);
       void followAttachments();
     } catch (err) {
       setUploadError(err instanceof ApiError ? `${err.status}: ${err.message}` : String(err));
@@ -528,15 +587,22 @@ export function Ask() {
     fileIds: number[] = [],
     beforeHistoryId?: number,
     mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed",
+    sheet?: SheetOptions,
   ) => {
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      await runStream(entryId, question, folders, chatOnly, fileIds, beforeHistoryId, controller.signal, mode);
+      await runStream(entryId, question, folders, chatOnly, fileIds, beforeHistoryId, controller.signal, mode, sheet);
     } catch (err) {
       // Stop is not a failure: keep what was written so far and say it was cut short
-      if (!isAbortError(err)) throw err;
-      setThread((prev) => prev.map((t) => (t.id === entryId ? { ...t, stopped: true, statusText: undefined } : t)));
+      if (isAbortError(err)) {
+        setThread((prev) => prev.map((t) => (t.id === entryId ? { ...t, stopped: true, statusText: undefined } : t)));
+        return;
+      }
+      // Anything else is shown on this reply's card, where the user is looking -- not at the top
+      // of a long chat, scrolled out of view.
+      const failure = err instanceof Error ? err.message : String(err);
+      setThread((prev) => prev.map((t) => (t.id === entryId ? { ...t, failure, statusText: undefined } : t)));
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
       jobIdRef.current = null;
@@ -552,12 +618,13 @@ export function Ask() {
     beforeHistoryId: number | undefined,
     signal: AbortSignal,
     mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed",
+    sheet?: SheetOptions,
   ) => {
     // what the finished reply turned out to be, for the related questions asked for afterwards
     const got = { answer: "", sources: [] as string[], route: "", historyId: undefined as number | undefined };
     await api.queryStream(
       question,
-      { folders, chatOnly, fileIds, conversationId: conversationId ?? undefined, beforeHistoryId, mode },
+      { folders, chatOnly, fileIds, conversationId: conversationId ?? undefined, beforeHistoryId, mode, sheet },
       {
         onMeta: (meta) => {
           got.sources = meta.sources;
@@ -688,6 +755,7 @@ export function Ask() {
     chatOnly: boolean,
     fileIds: number[],
     mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed",
+    sheet?: SheetOptions,
   ) => {
     const entryId = crypto.randomUUID();
 
@@ -705,7 +773,7 @@ export function Ask() {
     ]);
 
     try {
-      await streamInto(entryId, askedQuestion, folders, chatOnly, fileIds, undefined, mode);
+      await streamInto(entryId, askedQuestion, folders, chatOnly, fileIds, undefined, mode, sheet);
     } catch (err) {
       setError(err instanceof ApiError ? `${err.status}: ${err.message}` : String(err));
     } finally {
@@ -783,7 +851,8 @@ export function Ask() {
     setSheetMode(false);
     setCorrelateMode(false);
     setQuestion("");
-    await askNew(askedQuestion, selectedFolders, chatOnly, fileIds, mode);
+    const sheet = mode === "spreadsheet" ? sheetOptions(sheetColumns, sheetRows) : undefined;
+    await askNew(askedQuestion, selectedFolders, chatOnly, fileIds, mode, sheet);
   };
 
   // A keyword lookup lists where a term appears without a model. This asks the
@@ -816,7 +885,7 @@ export function Ask() {
     setThread((prev) =>
       prev.map((t) =>
         t.id === entryId
-          ? { ...t, statusText: undefined, route: undefined, stopped: false, suggesting: false, result: { ...t.result, answer: "", sources: [], grounded: false, cross_doc: null, statistical: null, files: [], suggestions: [] } }
+          ? { ...t, statusText: undefined, route: undefined, stopped: false, failure: undefined, suggesting: false, result: { ...t.result, answer: "", sources: [], grounded: false, cross_doc: null, statistical: null, files: [], suggestions: [] } }
           : t,
       ),
     );
@@ -1049,6 +1118,7 @@ export function Ask() {
                 statusText={entry.statusText}
                 route={entry.route}
                 stopped={entry.stopped}
+                failure={entry.failure}
                 // related questions only under the newest answer: older ones are stale noise
                 suggestions={index === thread.length - 1 ? entry.result.suggestions : undefined}
                 suggesting={index === thread.length - 1 && !!entry.suggesting}
@@ -1183,6 +1253,14 @@ export function Ask() {
             />
           )}
           {!dragging && <AttachmentNotes attachments={attachments} />}
+          {sheetMode && hasDocuments && !dragging && (
+            <SpreadsheetOptions
+              columns={sheetColumns}
+              rows={sheetRows}
+              onColumnsChange={setSheetColumns}
+              onRowsChange={setSheetRows}
+            />
+          )}
           {uploadError && !dragging && <p className={`mb-2 text-xs ${errorText}`}>{uploadError}</p>}
 
           <form onSubmit={handleSubmit} className="relative flex items-end gap-3">

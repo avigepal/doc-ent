@@ -40,7 +40,7 @@ from app.search.embedding_client import EmbeddingClient
 from app.search.pgvector_retrieval import retrieve_top_k
 from app.search.query import run_chat, run_query
 from app.llm_models import active_text_model
-from app.summarization.llm_client import LlamaClient
+from app.summarization.llm_client import LlamaClient, text_client_defaults
 
 _embedder = EmbeddingClient(
     base_url=settings.llama_embed_url,
@@ -51,6 +51,7 @@ _text_llm = LlamaClient(
     base_url=settings.llama_text_url,
     model=active_text_model,
     api_key=settings.llama_text_api_key or None,
+    default_body=text_client_defaults(settings.answer_thinking),
 )
 _raw_dir = str(Path(settings.data_dir) / "raw")
 

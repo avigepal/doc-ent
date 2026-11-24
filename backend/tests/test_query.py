@@ -158,3 +158,40 @@ def test_stream_query_chat_only_also_falls_back_when_the_model_is_silent():
     events = list(stream_query("hello", [], {}, llm, chat_only=True))
 
     assert [e["data"]["text"] for e in events if e["event"] == "token"] == [EMPTY_ANSWER_MESSAGE]
+
+
+def test_documents_only_chat_never_answers_from_its_own_knowledge(monkeypatch):
+    from app.config import settings
+    from app.search import query
+
+    class Capture:
+        system = None
+
+        def chat_stream(self, system, user, temperature=0.2):
+            Capture.system = system
+            yield "Hi"
+
+    monkeypatch.setattr(settings, "documents_only", True)
+    list(query.stream_query("who won the 2024 election?", [], {}, Capture(), chat_only=True))
+    assert Capture.system == query.DOCUMENTS_ONLY_CHAT_PROMPT
+
+    monkeypatch.setattr(settings, "documents_only", False)
+    list(query.stream_query("hello", [], {}, Capture(), chat_only=True))
+    assert Capture.system == query.CHAT_SYSTEM_PROMPT
+
+
+def test_attached_files_below_the_threshold_are_still_answered_from():
+    from app.search import query
+    from app.search.retrieval import RetrievedChunk
+
+    class LLM:
+        def chat(self, system, user, temperature=0.2, **kw):
+            return "{}"
+
+        def chat_stream(self, system, user, temperature=0.2):
+            yield "From your documents."
+
+    chunks = [RetrievedChunk(file_path="a.pdf", heading="", text="x", score=0.1)]
+    events = list(query.stream_query("q", chunks, {}, LLM(), similarity_threshold=0.0))
+    assert events[0]["data"]["grounded"] is True
+    assert "".join(e["data"]["text"] for e in events if e["event"] == "token") == "From your documents."

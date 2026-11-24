@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     llama_embed_api_key: str = ""
 
     llama_text_model: str = "local"
+    # A reasoning model (Qwen3) thinks before it answers. Off by default: answering from passages
+    # needs no long reasoning, and a long one can use up the output and leave the answer empty.
+    answer_thinking: bool = False
+    # Answer only from the user's documents: with no documents in scope (or on small talk) the model
+    # greets and explains, but never answers a question from its own knowledge. There is no web search.
+    documents_only: bool = True
     llama_vision_model: str = "local"
     llama_embed_model: str = "local"
 

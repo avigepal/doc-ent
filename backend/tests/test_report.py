@@ -224,3 +224,58 @@ def test_a_report_request_is_routed_without_a_model_call_even_with_files_attache
     )
 
     assert decision == RouteDecision("report", "make a full report on this person", "rules")
+
+
+# ---------- a model call that fails while reading ----------
+
+
+class FlakyLLM(FakeLLM):
+    """Fails the first `fail_times` note-taking calls for documents named in `flaky`."""
+
+    def __init__(self, notes_by_doc, flaky: dict[str, int]):
+        super().__init__(notes_by_doc)
+        self.flaky = dict(flaky)
+
+    def chat(self, system, user, temperature=0.2, **kwargs):
+        if system == MAP_SYSTEM_PROMPT:
+            for name, left in self.flaky.items():
+                if f"Document: {name}" in user and left > 0:
+                    self.flaky[name] = left - 1
+                    raise TimeoutError("read timed out")
+        return super().chat(system, user, temperature, **kwargs)
+
+
+def _text(events):
+    return "".join(e["data"]["text"] for e in events if e["event"] == "token")
+
+
+def test_a_failed_read_is_tried_again():
+    docs = [_doc("cv.pdf", "Asha Rao, born 1990."), _doc("letter.pdf", "Asha worked at Acme.")]
+    llm = FlakyLLM({"cv.pdf": "- Born 1990", "letter.pdf": "- Worked at Acme"}, {"cv.pdf": 1})
+
+    events = list(report_events("full report", docs, llm, LIMITS))
+
+    assert _text(events) == "The report."
+    assert "[1] cv.pdf\n- Born 1990" in llm.calls[-1][1]
+
+
+def test_a_document_that_keeps_failing_is_skipped_and_named_under_the_report():
+    docs = [_doc("cv.pdf", "Asha Rao, born 1990."), _doc("letter.pdf", "Asha worked at Acme.")]
+    llm = FlakyLLM({"cv.pdf": "- Born 1990", "letter.pdf": "- Worked at Acme"}, {"cv.pdf": 99})
+
+    events = list(report_events("full report", docs, llm, LIMITS))
+
+    text = _text(events)
+    assert text.startswith("The report.")
+    assert "Part of cv.pdf could not be read" in text
+    prompt = llm.calls[-1][1]
+    assert "letter.pdf\n- Worked at Acme" in prompt
+    assert "had nothing relevant: cv.pdf" not in prompt  # unread is not the same as irrelevant
+
+
+def test_when_nothing_can_be_read_the_error_is_raised_not_an_empty_report():
+    docs = [_doc("cv.pdf", "Asha Rao, born 1990.")]
+    llm = FlakyLLM({"cv.pdf": "- Born 1990"}, {"cv.pdf": 99})
+
+    with pytest.raises(TimeoutError):
+        list(report_events("full report", docs, llm, LIMITS))

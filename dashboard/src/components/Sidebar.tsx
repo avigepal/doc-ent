@@ -236,7 +236,7 @@ export function Sidebar() {
     await api.deleteConversation(id).catch(() => {});
     // deleting the chat you're looking at would leave its thread on screen
     // under an id that no longer exists — land on a fresh chat instead
-    if (id === activeConversationId) navigate("/ask");
+    if (id === activeConversationId) navigate("/ask?new=1");
     refreshConversations();
   };
 
@@ -313,7 +313,7 @@ export function Sidebar() {
           {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
         </button>
         {collapsed && (
-          <Link to="/ask" aria-label="New chat" title="New chat" className="rounded p-1 text-[var(--ink-soft)] hover:text-[var(--ink)]">
+          <Link to="/ask?new=1" aria-label="New chat" title="New chat" className="rounded p-1 text-[var(--ink-soft)] hover:text-[var(--ink)]">
             <MessageSquarePlus size={16} />
           </Link>
         )}
@@ -416,7 +416,7 @@ export function Sidebar() {
       </div>
       <div className="mt-5 border-t border-[var(--line)] pt-4">
         <Link
-          to="/ask"
+          to="/ask?new=1"
           className="flex items-center gap-1.5 rounded px-3 py-1.5 text-[14px] text-[var(--ink-soft)] transition-colors hover:bg-[var(--index-soft)] hover:text-[var(--ink)]"
         >
           <MessageSquarePlus size={14} /> New chat

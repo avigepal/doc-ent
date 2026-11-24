@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app import auth
 from app.config import settings
 from app.db import engine, get_session
+from app.llm_models import ModelUnavailable, explain_model_error, text_model_problem
 from app.queue_guard import UPLOAD_QUEUE
 from app.search.report_runner import report_refine_stream as _report_refine_stream
 from app.search.report_runner import report_stream as _report_stream
@@ -55,6 +56,10 @@ class QuestionRequest(BaseModel):
     # "spreadsheet": the Spreadsheet toggle -- every document in scope is read for the rows the message
     # asks for and the result is a new .xlsx (see app/search/spreadsheet.py).
     mode: Literal["report", "edit", "spreadsheet", "correlate"] | None = None
+    # the Spreadsheet toggle's options: the columns, in order (used exactly as typed), and whether a
+    # row is one per document or one per item found in them (None: the model decides)
+    sheet_columns: list[str] | None = None
+    sheet_rows: Literal["document", "item"] | None = None
     # the user pressed "Read them all" on the plan shown for a report over a big folder
     confirm_report: bool = False
 
@@ -425,6 +430,14 @@ def cancel_report_job(job_id: str, session: Session = Depends(get_session)) -> d
     return {"stopping": store.request_cancel(job_id)}
 
 
+logger = logging.getLogger(__name__)
+
+
+def _text_model_problem() -> str | None:
+    """Why the chat model cannot answer right now, or None. Its own function so tests can stub it."""
+    return text_model_problem()
+
+
 @app.post("/query/stream", dependencies=[Depends(require_bearer_token)])
 def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(get_session)) -> StreamingResponse:
     """SSE variant of /query: the main answer streams token-by-token as
@@ -445,8 +458,16 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
     from app.search.keyword import keyword_events, parse_keyword_query
     from app.search.pgvector_retrieval import retrieve_top_k
     from app.search.correlate import wants_cross_document
-    from app.search.query import stream_query
+    from app.search.query import SIMILARITY_THRESHOLD, stream_query
+    from app.search.scoped_retrieval import retrieve_covering_files, threshold_for
     from app.tasks.correlate import _embedder, _raw_dir, _text_llm
+
+    def require_model() -> None:
+        # Checked before any step that needs the chat model, so a missing model is reported
+        # plainly instead of surfacing as an empty answer or a raw connection error.
+        problem = _text_model_problem()
+        if problem:
+            raise ModelUnavailable(problem)
 
     def event_source():
         answer_parts: list[str] = []
@@ -478,6 +499,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
             if forced_sheet:
                 from app.search.spreadsheet import spreadsheet_stream
 
+                require_model()
                 route_action = "spreadsheet"
                 yield sse(
                     {
@@ -493,6 +515,8 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                 events = spreadsheet_stream(session, payload)
             elif forced_edit:
                 has_files = bool(payload.file_ids)
+                if has_files:
+                    require_model()
                 route_action = "edit" if has_files else "need_file"
                 yield sse(
                     {
@@ -518,6 +542,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                     else need_file_events()
                 )
             elif followup:
+                require_model()
                 route_action = "report_refine"
                 yield sse(
                     {
@@ -532,6 +557,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                 )
                 events = _report_refine_stream(session, payload, *followup)
             elif forced_report:
+                require_model()
                 route_action = "report"
                 yield sse(
                     {
@@ -550,6 +576,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                 yield route_event(route_action, question)
                 events = catalog_events(catalog["answer"], catalog["sources"])
             elif payload.chat_only:
+                require_model()
                 route_action = "chat"
                 yield route_event(route_action, question)
                 events = stream_query(question, [], {}, _text_llm, chat_only=True)
@@ -578,6 +605,8 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                         mail_stream = relation_events(
                             session, relation_question, _raw_dir, payload.folders, payload.file_ids
                         )
+                if keyword_stream is None and mail_stream is None:
+                    require_model()  # every remaining route (search, chat, report) writes with the model
                 if forced_correlate:
                     decision = RouteDecision("search", question, "user")
                 elif keyword_stream is not None:
@@ -591,6 +620,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                         history=_recent_turns(session, payload.conversation_id),
                         llm=_text_llm,
                         attachment_names=_attachment_names(session, payload.file_ids),
+                        documents_only=settings.documents_only,
                     )
                 route_action = decision.action
                 yield sse(
@@ -620,17 +650,22 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                     # and a detailed answer reads more passages (app/search/answer_spec.py)
                     spec = parse_answer_spec(question)
                     [query_embedding] = _embedder.embed([decision.query])
-                    chunks = retrieve_top_k(
-                        session,
-                        query_embedding,
-                        k=spec.retrieval_k(payload.k),
-                        raw_dir=_raw_dir,
-                        folders=payload.folders,
-                        author=payload.author,
-                        title=payload.title,
-                        query_text=decision.query,
-                        file_ids=payload.file_ids,
-                    )
+
+                    def search(k: int, file_ids: list[int] | None):
+                        return retrieve_top_k(
+                            session,
+                            query_embedding,
+                            k=k,
+                            raw_dir=_raw_dir,
+                            folders=payload.folders,
+                            author=payload.author,
+                            title=payload.title,
+                            query_text=decision.query,
+                            file_ids=file_ids,
+                        )
+
+                    # attached files each get their share of passages (app/search/scoped_retrieval.py)
+                    chunks = retrieve_covering_files(search, spec.retrieval_k(payload.k), payload.file_ids)
                     # Correlate (and questions that ask about relationships or numbers) read the whole scope:
                     # widely retrieved passages for the comparison, and every spreadsheet for the statistics.
                     compare_chunks = None
@@ -638,18 +673,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                     if forced_correlate or wants_cross_document(decision.query):
                         from app.search.numeric_tables import load_numeric_tables
 
-                        wide = retrieve_top_k(
-                            session,
-                            query_embedding,
-                            k=settings.correlate_candidates,
-                            raw_dir=_raw_dir,
-                            folders=payload.folders,
-                            author=payload.author,
-                            title=payload.title,
-                            query_text=decision.query,
-                            file_ids=payload.file_ids,
-                        )
-                        compare_chunks = wide
+                        compare_chunks = retrieve_covering_files(search, settings.correlate_candidates, payload.file_ids)
                         tables = load_numeric_tables(session, _raw_dir, payload.folders, payload.file_ids)
                     events = stream_query(
                         decision.query,
@@ -659,6 +683,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                         spec=spec,
                         compare=forced_correlate,
                         compare_chunks=compare_chunks,
+                        similarity_threshold=threshold_for(payload.file_ids, SIMILARITY_THRESHOLD),
                     )
 
             for evt in events:
@@ -676,8 +701,14 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                 elif evt["event"] == "file":
                     export_ids.append(evt["data"]["id"])
                 yield sse(evt)
+        except ModelUnavailable as exc:
+            yield sse({"event": "error", "data": {"message": str(exc), "code": "model_unavailable"}})
+            return
         except Exception as exc:
-            yield f"event: error\ndata: {json.dumps({'message': str(exc)})}\n\n"
+            logger.warning("query stream failed", exc_info=True)
+            explained = explain_model_error(exc)
+            data = {"message": explained, "code": "model_unavailable"} if explained else {"message": str(exc)}
+            yield sse({"event": "error", "data": data})
             return
 
         if recorded_id is not None:
@@ -723,26 +754,37 @@ def query_compare_endpoint(payload: CompareRequest, session: Session = Depends(g
     it only restates the answer and doubles the wait. `cross_doc` is null when
     fewer than two documents match well enough to compare."""
     from app.history.store import set_cross_doc
-    from app.search.correlate import compare_documents
+    from app.search.correlate import COMPARE_MIN_SCORE, compare_documents
     from app.search.pgvector_retrieval import retrieve_top_k
+    from app.search.scoped_retrieval import retrieve_covering_files, threshold_for
     from app.tasks.correlate import _embedder, _raw_dir, _text_llm
 
     if payload.chat_only:
         raise HTTPException(status_code=400, detail="there are no documents to compare in a direct chat")
 
+    problem = _text_model_problem()
+    if problem:
+        raise HTTPException(status_code=503, detail=problem)
+
     [query_embedding] = _embedder.embed([payload.question])
-    chunks = retrieve_top_k(
-        session,
-        query_embedding,
-        k=payload.k,
-        raw_dir=_raw_dir,
-        folders=payload.folders,
-        author=payload.author,
-        title=payload.title,
-        query_text=payload.question,
-        file_ids=payload.file_ids,
-    )
-    result = compare_documents(payload.question, chunks, _text_llm)
+
+    def search(k: int, file_ids: list[int] | None):
+        return retrieve_top_k(
+            session,
+            query_embedding,
+            k=k,
+            raw_dir=_raw_dir,
+            folders=payload.folders,
+            author=payload.author,
+            title=payload.title,
+            query_text=payload.question,
+            file_ids=file_ids,
+        )
+
+    # every attached file is searched on its own, so each one has passages to compare
+    chunks = retrieve_covering_files(search, payload.k, payload.file_ids)
+    min_score = threshold_for(payload.file_ids, COMPARE_MIN_SCORE)
+    result = compare_documents(payload.question, chunks, _text_llm, min_score=min_score)
     if result is None:
         return {"cross_doc": None}
 

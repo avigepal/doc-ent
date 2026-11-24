@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight, CornerDownRight, Download, FileText, FileEdit, Library, Loader2, Mail, MessageSquare, ScrollText, Search, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { buttonSecondary, card, label, muted } from "../ui";
+import { buttonSecondary, card, errorText, label, muted } from "../ui";
 import type { CrossDocFindings, FileChange, GeneratedFile, RelationGraph, StatisticalFindings } from "../api/client";
 import { useViewer } from "./DocumentViewer";
 import { Markdown } from "./Markdown";
@@ -382,6 +382,7 @@ export function ResultCard({
   onReviewChanges,
   route,
   stopped = false,
+  failure,
   suggestions,
   suggesting = false,
   suggestionsDisabled = false,
@@ -398,6 +399,8 @@ export function ResultCard({
   onSuggestion?: (question: string) => void;
   /** The user stopped this reply before it finished. */
   stopped?: boolean;
+  /** Why no reply could be written (no chat model, server unreachable, ...). */
+  failure?: string;
   actions?: React.ReactNode;
   /** How the backend produced this reply (see AnswerBadge). */
   route?: string;
@@ -463,7 +466,7 @@ export function ResultCard({
         <p className={label}>{route === "keyword" ? "Matches" : "Answer"}</p>
         <AnswerBadge route={route} chatOnly={chatOnly} grounded={result.grounded} sourceCount={sourceCount} />
       </div>
-      {!chatOnly && !result.grounded && !pending && (
+      {!chatOnly && !result.grounded && !pending && !failure && (
         <p className={`font-mono mt-1 text-[11px] ${muted}`}>
           No matching document was found for this question.
         </p>
@@ -488,9 +491,18 @@ export function ResultCard({
                 : "Reading the sources and writing the answer…")
           }
         />
+      ) : failure ? (
+        <p role="alert" className={`mt-2 text-[14px] ${errorText}`}>
+          {failure}
+        </p>
       ) : (
         <p className={`mt-2 text-[14px] ${muted}`}>
           {stopped ? "Stopped before an answer was written." : "No answer was generated. Try regenerating."}
+        </p>
+      )}
+      {failure && result.answer && (
+        <p role="alert" className={`mt-2 text-[13px] ${errorText}`}>
+          {failure}
         </p>
       )}
       {stopped && result.answer && (

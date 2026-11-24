@@ -209,3 +209,17 @@ def test_styling_requests_are_not_routed_to_edit_by_their_wording(message):
     llm = FakeRouterLLM('{"action": "search", "query": "x"}')
     decision = decide_route(message, has_attachments=True, history=[("a", "b")], llm=llm)
     assert decision.action == "search"
+
+
+def test_documents_only_sends_a_question_to_the_documents_not_to_chat():
+    llm = FakeRouterLLM('{"action": "chat", "query": "who is the prime minister of India?"}')
+    decision = decide_route(
+        "who is the prime minister of India?", has_attachments=False, history=[("a", "b")], llm=llm, documents_only=True
+    )
+    assert decision.action == "search"
+
+
+def test_documents_only_still_lets_small_talk_be_chat():
+    llm = FakeRouterLLM('{"action": "chat", "query": "thanks!"}')
+    decision = decide_route("thanks!", has_attachments=False, history=[("a", "b")], llm=llm, documents_only=True)
+    assert decision.action == "chat"
