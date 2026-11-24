@@ -31,6 +31,7 @@ import {
   downloadGeneratedFile,
   type ExportFormat,
   isAbortError,
+  type ActionOffer,
   type GeneratedFile,
   type QueryHistoryDetail,
   type QueryResult,
@@ -333,6 +334,10 @@ export function Ask() {
       stopped?: boolean;
       /** Why no reply could be written (no chat model, server unreachable, ...), shown on the card. */
       failure?: string;
+      /** A full report, spreadsheet or edit the assistant offers; started with one click. */
+      offer?: ActionOffer;
+      /** The offer was started (its button is then hidden). */
+      offerTaken?: boolean;
       /** Related questions for this answer are being thought of. */
       suggesting?: boolean;
     }[]
@@ -678,6 +683,8 @@ export function Ask() {
           );
           saveGeneratedFile(file);
         },
+        onOffer: (offer) =>
+          setThread((prev) => prev.map((t) => (t.id === entryId ? { ...t, offer, offerTaken: false } : t))),
       },
       signal,
     );
@@ -871,6 +878,21 @@ export function Ask() {
     void askNew(question, entry.folders, entry.chatOnly, fileIds);
   };
 
+  // Starts what the assistant offered (a full report, a spreadsheet, an edit) on the same files or folders
+  // the offer was made for, as a new turn -- the same as sending the message with that toggle on.
+  const acceptOffer = (entryId: string) => {
+    const entry = thread.find((t) => t.id === entryId);
+    const offer = entry?.offer;
+    if (!entry || !offer || entry.offerTaken) return;
+    const fileIds =
+      entry.fileIds ??
+      (entry.chatOnly || entry.folders.length > 0 ? [] : attachments.filter((a) => a.stage === "ready").map((a) => a.id));
+    setThread((prev) => prev.map((t) => (t.id === entryId ? { ...t, offerTaken: true } : t)));
+    const sheet =
+      offer.mode === "spreadsheet" ? { columns: offer.columns, rows: offer.rows ?? undefined } : undefined;
+    void askNew(offer.question, entry.folders, entry.chatOnly, fileIds, offer.mode, sheet);
+  };
+
   const handleSummarize = (entryId: string) => {
     const entry = thread.find((t) => t.id === entryId);
     if (!entry) return;
@@ -885,7 +907,7 @@ export function Ask() {
     setThread((prev) =>
       prev.map((t) =>
         t.id === entryId
-          ? { ...t, statusText: undefined, route: undefined, stopped: false, failure: undefined, suggesting: false, result: { ...t.result, answer: "", sources: [], grounded: false, cross_doc: null, statistical: null, files: [], suggestions: [] } }
+          ? { ...t, statusText: undefined, route: undefined, stopped: false, failure: undefined, offer: undefined, suggesting: false, result: { ...t.result, answer: "", sources: [], grounded: false, cross_doc: null, statistical: null, files: [], suggestions: [] } }
           : t,
       ),
     );
@@ -1119,6 +1141,9 @@ export function Ask() {
                 route={entry.route}
                 stopped={entry.stopped}
                 failure={entry.failure}
+                offer={entry.offerTaken ? undefined : entry.offer}
+                onAcceptOffer={() => acceptOffer(entry.id)}
+                offerDisabled={busy}
                 // related questions only under the newest answer: older ones are stale noise
                 suggestions={index === thread.length - 1 ? entry.result.suggestions : undefined}
                 suggesting={index === thread.length - 1 && !!entry.suggesting}

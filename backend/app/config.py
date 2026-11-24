@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     # Answer only from the user's documents: with no documents in scope (or on small talk) the model
     # greets and explains, but never answers a question from its own knowledge. There is no web search.
     documents_only: bool = True
+    # Let the model decide what a message needs (answer, keyword lookup, comparison, chat) and suggest a
+    # full report, a spreadsheet or an edit for the user to confirm. Off: rules decide, as before.
+    smart_routing: bool = True
     llama_vision_model: str = "local"
     llama_embed_model: str = "local"
 

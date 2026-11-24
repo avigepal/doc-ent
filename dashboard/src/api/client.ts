@@ -266,6 +266,8 @@ export const api = {
       onRoute?: (route: { action: string; label: string }) => void;
       onStatus?: (text: string) => void;
       onFile?: (file: GeneratedFile) => void;
+      // an action offered for the user to start (see ActionOffer)
+      onOffer?: (offer: ActionOffer) => void;
       // a report over a big folder is running in a worker; it keeps going if the tab is closed
       onJob?: (jobId: string) => void;
     } = {},
@@ -336,6 +338,7 @@ export const api = {
         else if (eventName === "route") handlers.onRoute?.(data);
         else if (eventName === "status") handlers.onStatus?.(data.text);
         else if (eventName === "file") handlers.onFile?.(data);
+        else if (eventName === "suggestion") handlers.onOffer?.(data);
         else if (eventName === "job") handlers.onJob?.(data.job_id);
         else if (eventName === "done") handlers.onDone?.(data.history_id);
         else if (eventName === "error") throw new ApiError(500, data.message ?? "stream error");
@@ -664,6 +667,16 @@ export interface FolderStatus {
 }
 
 /** A file the assistant created while answering (the edit feature). */
+/** An action the assistant offers instead of starting it (a full report, a spreadsheet, an edit): the
+ * user starts it with one click, which sends `question` again with that mode. */
+export interface ActionOffer {
+  mode: "report" | "spreadsheet" | "edit";
+  label: string;
+  question: string;
+  columns: string[];
+  rows: "document" | "item" | null;
+}
+
 export interface GeneratedFile {
   id: number;
   name: string;

@@ -1,8 +1,8 @@
-import { ChevronDown, ChevronRight, CornerDownRight, Download, FileText, FileEdit, Library, Loader2, Mail, MessageSquare, ScrollText, Search, Sparkles, X } from "lucide-react";
+import { ChevronDown, ChevronRight, CornerDownRight, Download, FileText, FileEdit, Library, Loader2, Mail, MessageSquare, ScrollText, Search, Sparkles, Table2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { buttonSecondary, card, errorText, label, muted } from "../ui";
-import type { CrossDocFindings, FileChange, GeneratedFile, RelationGraph, StatisticalFindings } from "../api/client";
+import { button, buttonSecondary, card, errorText, label, muted } from "../ui";
+import type { ActionOffer, CrossDocFindings, FileChange, GeneratedFile, RelationGraph, StatisticalFindings } from "../api/client";
 import { useViewer } from "./DocumentViewer";
 import { Markdown } from "./Markdown";
 import { RelationChart } from "./RelationChart";
@@ -70,6 +70,16 @@ export function AnswerBadge({
       text = "File edit";
       title = "The AI model edited an attached file.";
       Icon = FileEdit;
+      break;
+    case "suggest":
+      text = "Suggestion · nothing started yet";
+      title = "This needs more than a normal answer. Nothing runs until you press the button below.";
+      Icon = Sparkles;
+      tone = "border-[var(--line)] text-[var(--ink-soft)]";
+      break;
+    case "compare":
+      text = `AI comparison${sources}`;
+      title = "Written by the AI model, comparing what your documents say.";
       break;
     case "catalog":
       text = "From your library";
@@ -383,6 +393,9 @@ export function ResultCard({
   route,
   stopped = false,
   failure,
+  offer,
+  onAcceptOffer,
+  offerDisabled = false,
   suggestions,
   suggesting = false,
   suggestionsDisabled = false,
@@ -401,6 +414,11 @@ export function ResultCard({
   stopped?: boolean;
   /** Why no reply could be written (no chat model, server unreachable, ...). */
   failure?: string;
+  /** A full report, spreadsheet or edit offered instead of started, with its button. */
+  offer?: ActionOffer;
+  onAcceptOffer?: () => void;
+  /** Greys the offer's button out while something else is being answered. */
+  offerDisabled?: boolean;
   actions?: React.ReactNode;
   /** How the backend produced this reply (see AnswerBadge). */
   route?: string;
@@ -466,7 +484,7 @@ export function ResultCard({
         <p className={label}>{route === "keyword" ? "Matches" : "Answer"}</p>
         <AnswerBadge route={route} chatOnly={chatOnly} grounded={result.grounded} sourceCount={sourceCount} />
       </div>
-      {!chatOnly && !result.grounded && !pending && !failure && (
+      {!chatOnly && !result.grounded && !pending && !failure && route !== "suggest" && (
         <p className={`font-mono mt-1 text-[11px] ${muted}`}>
           No matching document was found for this question.
         </p>
@@ -504,6 +522,21 @@ export function ResultCard({
         <p role="alert" className={`mt-2 text-[13px] ${errorText}`}>
           {failure}
         </p>
+      )}
+      {offer && onAcceptOffer && !pending && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onAcceptOffer}
+            disabled={offerDisabled}
+            title={offerDisabled ? "Wait for the current reply to finish" : undefined}
+            className={`${button} inline-flex items-center gap-1.5`}
+          >
+            {offer.mode === "report" ? <ScrollText size={13} /> : offer.mode === "edit" ? <FileEdit size={13} /> : <Table2 size={13} />}
+            {offer.label}
+          </button>
+          <span className={`text-[12px] ${muted}`}>or rephrase your message for a normal answer</span>
+        </div>
       )}
       {stopped && result.answer && (
         <p className={`font-mono mt-2 text-[11px] ${muted}`}>Stopped — this reply is incomplete and isn’t saved to History.</p>

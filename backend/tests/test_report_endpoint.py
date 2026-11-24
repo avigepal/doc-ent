@@ -339,7 +339,9 @@ def test_no_chat_model_is_reported_plainly_before_anything_runs(client, monkeypa
 
 
 def test_a_keyword_lookup_still_works_without_a_model(client, monkeypatch):
-    monkeypatch.setattr(main, "_text_model_problem", MagicMock(side_effect=AssertionError("model checked")))
+    from app import llm_models
+
+    monkeypatch.setattr(main, "_text_model_problem", lambda: llm_models.NO_MODEL_LOADED_MESSAGE)
     monkeypatch.setattr(main, "_catalog_answer", MagicMock(return_value=None))
     import app.search.keyword as keyword
 

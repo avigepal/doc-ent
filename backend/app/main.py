@@ -433,6 +433,11 @@ def cancel_report_job(job_id: str, session: Session = Depends(get_session)) -> d
 logger = logging.getLogger(__name__)
 
 
+def _is_quoted(message: str) -> bool:
+    text = message.strip()
+    return len(text) >= 2 and text[0] in "\"'“‘" and text[-1] in "\"'”’"
+
+
 def _text_model_problem() -> str | None:
     """Why the chat model cannot answer right now, or None. Its own function so tests can stub it."""
     return text_model_problem()
@@ -585,13 +590,16 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                 # but only when the rules can't; see app/routing/router.py.
                 # A word or two ("mac") is a lookup, not a question: list where it appears.
                 keyword_query = None if forced_correlate else parse_keyword_query(question)
-                keyword_stream = (
-                    keyword_events(
-                        session, keyword_query, _raw_dir, payload.folders, payload.author, payload.title, payload.file_ids
+
+                def keyword_stream_for(terms):
+                    return keyword_events(
+                        session, terms, _raw_dir, payload.folders, payload.author, payload.title, payload.file_ids
                     )
-                    if keyword_query
-                    else None
-                )
+
+                # With model routing a word or two is the model's call ("seller name" is a question, not a
+                # lookup); only a "quoted term" is always a lookup. Without it, any short phrase is.
+                rule_keyword = keyword_query if (keyword_query and (not settings.smart_routing or _is_quoted(question))) else None
+                keyword_stream = keyword_stream_for(rule_keyword) if rule_keyword else None
                 # "who mailed whom": answered from the stored email rows when the scope has emails
                 mail_stream = None
                 if keyword_stream is None and not forced_correlate:
@@ -606,7 +614,13 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                             session, relation_question, _raw_dir, payload.folders, payload.file_ids
                         )
                 if keyword_stream is None and mail_stream is None:
-                    require_model()  # every remaining route (search, chat, report) writes with the model
+                    # every remaining route (search, chat, report) writes with the model
+                    problem = _text_model_problem()
+                    if problem and keyword_query is None:
+                        raise ModelUnavailable(problem)
+                    if problem:
+                        # no model to ask: a short phrase is still looked up (that needs no model)
+                        keyword_stream = keyword_stream_for(keyword_query)
                 if forced_correlate:
                     decision = RouteDecision("search", question, "user")
                 elif keyword_stream is not None:
@@ -621,7 +635,19 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                         llm=_text_llm,
                         attachment_names=_attachment_names(session, payload.file_ids),
                         documents_only=settings.documents_only,
+                        model_routing=settings.smart_routing,
                     )
+                    if decision.action == "keyword":
+                        # the model's terms, or the message's own when it gave none that can be looked up
+                        terms = parse_keyword_query(decision.query) or keyword_query
+                        if terms is None:
+                            decision = RouteDecision("search", question, decision.source)
+                        else:
+                            keyword_stream = keyword_stream_for(terms)
+                    elif decision.source == "fallback" and keyword_query is not None:
+                        # the model could not be asked: a short phrase is looked up, as without model routing
+                        decision = RouteDecision("keyword", question, "rules")
+                        keyword_stream = keyword_stream_for(keyword_query)
                 route_action = decision.action
                 yield sse(
                     {
@@ -643,6 +669,10 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                     events = _report_stream(session, payload)
                 elif decision.action == "chat":
                     events = stream_query(question, [], {}, _text_llm, chat_only=True)
+                elif decision.action == "suggest" and decision.suggestion is not None:
+                    from app.routing.suggestions import suggestion_events
+
+                    events = suggestion_events(question, decision.suggestion)
                 else:
                     # search with the standalone version of the question, so a follow-up
                     # like "more about this" retrieves what it refers to
@@ -670,7 +700,8 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                     # widely retrieved passages for the comparison, and every spreadsheet for the statistics.
                     compare_chunks = None
                     tables = {}
-                    if forced_correlate or wants_cross_document(decision.query):
+                    compare = forced_correlate or decision.action == "compare"
+                    if compare or wants_cross_document(decision.query):
                         from app.search.numeric_tables import load_numeric_tables
 
                         compare_chunks = retrieve_covering_files(search, settings.correlate_candidates, payload.file_ids)
@@ -681,7 +712,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                         tables,
                         _text_llm,
                         spec=spec,
-                        compare=forced_correlate,
+                        compare=compare,
                         compare_chunks=compare_chunks,
                         similarity_threshold=threshold_for(payload.file_ids, SIMILARITY_THRESHOLD),
                     )

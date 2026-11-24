@@ -28,7 +28,6 @@ from app.editing.styling import looks_like_style
 
 logger = logging.getLogger(__name__)
 
-ACTIONS = ("search", "chat")
 
 # Shown in the dashboard while the work runs.
 ROUTE_LABELS = {
@@ -42,14 +41,27 @@ ROUTE_LABELS = {
     "report_refine": "Updating the report…",
     "spreadsheet": "Building your spreadsheet…",
     "report_plan": "",
+    "compare": "Comparing your documents…",
+    "suggest": "",
 }
 
 
 @dataclass(frozen=True)
+class Suggestion:
+    """An action offered to the user instead of started: they confirm it with one click."""
+
+    mode: str  # "report" | "spreadsheet" | "edit"
+    columns: tuple[str, ...] = ()  # spreadsheet: the columns the message asked for
+    rows: str | None = None  # spreadsheet: "document" | "item", None when the model couldn't tell
+
+
+@dataclass(frozen=True)
 class RouteDecision:
-    action: str  # "search" | "edit" | "chat" | "need_file" | "keyword" | "report"
-    query: str  # for search: a self-contained question; otherwise the message itself
+    # "search" | "keyword" | "compare" | "chat" | "report" | "suggest" (with `suggestion`) | ...
+    action: str
+    query: str  # for search/compare: a self-contained question; keyword: the terms; otherwise the message
     source: str  # "rules" | "model" | "fallback"
+    suggestion: Suggestion | None = None
 
 
 class LLMClient(Protocol):
@@ -154,23 +166,44 @@ def asks_for_change(message: str) -> bool:
 
 # ---------- model router ----------
 
+# What the model may choose. "search" is the old name of "answer" and is still accepted.
+ACTIONS = ("answer", "search", "keyword", "compare", "chat", "report", "spreadsheet", "edit")
+# Started only after the user confirms: they read every document (slow) or change a file.
+SUGGESTED_ACTIONS = ("report", "spreadsheet", "edit")
+
 ROUTER_SYSTEM_PROMPT = (
-    "You route one message in a document assistant. The assistant can search the user's documents "
-    "or just chat.\n"
-    'Reply with JSON only: {"action": "search" | "chat", "query": "..."}.\n'
-    "- search: the user asks about the content of their documents. This is the default when unsure.\n"
-    "- chat: greetings, thanks, or general talk that has nothing to do with their documents.\n"
-    'For search, "query" must be the message rewritten as a complete, self-contained question. Keep what '
-    'the user asked for (more detail, an example, a comparison, a summary...) and name the thing that '
-    '"this", "it" or "that one" refers to, taken from the earlier conversation. Example: earlier question '
-    '"How do I enable Wake-on-LAN?", new message "give me more information about this" -> query '
-    '"Give me more detailed information about how to enable Wake-on-LAN". '
-    'For chat, repeat the message unchanged.'
+    "You route one message in Docent, an assistant that answers from the user's own documents.\n"
+    'Reply with JSON only: {"action": "...", "query": "...", "columns": ["..."], "rows": "document" | "item" | ""}.\n'
+    "Actions:\n"
+    "- answer: the user wants information from their documents: a question, or a short phrase naming what "
+    'they want ("seller name" means "What is the seller name?"). The default when unsure.\n'
+    "- keyword: the user wants to know WHERE an exact term, code, ID or name appears, not what it says "
+    '("ZX-90417", "where is Acme mentioned"). "query" is the term only.\n'
+    "- compare: the user asks how documents differ, agree, contradict or relate to each other.\n"
+    "- chat: greetings, thanks, or questions about using the assistant itself. Never for a question about facts.\n"
+    "- report: the user asks for a full or complete report, profile or dossier covering everything the "
+    "documents say about a subject.\n"
+    "- spreadsheet: the user asks for an Excel file, spreadsheet, CSV or a table of many items to download. "
+    'Put the column names they ask for in "columns", and in "rows" "document" when each document is one row '
+    'or "item" when a document can hold several (every invoice, every person).\n'
+    "- edit: the user asks to change an attached file (rewrite, translate, restyle, replace text). Only when "
+    "files are attached.\n"
+    'For answer and compare, "query" is the message rewritten as a complete, self-contained question: keep '
+    'what the user asked for and name what "this", "it" or "that one" refers to, from the earlier '
+    'conversation. Example: earlier question "How do I enable Wake-on-LAN?", new message "give me more '
+    'information about this" -> query "Give me more detailed information about how to enable Wake-on-LAN". '
+    'For report and spreadsheet, "query" is the request restated clearly. For chat and edit, repeat the '
+    "message unchanged."
 )
 
 _ROUTER_SCHEMA = {
     "type": "object",
-    "properties": {"action": {"enum": list(ACTIONS)}, "query": {"type": "string"}},
+    "properties": {
+        "action": {"enum": list(ACTIONS)},
+        "query": {"type": "string"},
+        "columns": {"type": "array", "items": {"type": "string"}},
+        "rows": {"enum": ["document", "item", ""]},
+    },
     "required": ["action", "query"],
 }
 
@@ -184,6 +217,15 @@ _ROUTER_BODY_PLAIN = {"chat_template_kwargs": {"enable_thinking": False}}
 
 _MAX_QUERY_CHARS = 500
 _TURN_CHARS = 300
+_MAX_SUGGESTED_COLUMNS = 20
+
+# Wording that may ask for more than an answer (a report, a spreadsheet, a comparison, an edit). A
+# plain first question without any of it is searched straight away, with no model call.
+_NEEDS_A_DECISION = re.compile(
+    r"\b(?:excel|xlsx|csv|spreadsheet|sheet|table|columns?|rows?|tabulate|export|download|"
+    r"report|profile|dossier|compar\w*|differ\w*|discrepanc\w*|contradict\w*|versus|vs)\b",
+    re.IGNORECASE,
+)
 
 
 def _format_context(history: Sequence[tuple[str, str]], attachment_names: Sequence[str]) -> str:
@@ -218,12 +260,21 @@ def _ask_model(
 ) -> dict:
     user = f"{_format_context(history, attachment_names)}\n\nNew message: {message}"
     try:
-        raw = llm.chat(ROUTER_SYSTEM_PROMPT, user, temperature=0.0, max_tokens=200, extra_body=_ROUTER_BODY)
+        raw = llm.chat(ROUTER_SYSTEM_PROMPT, user, temperature=0.0, max_tokens=300, extra_body=_ROUTER_BODY)
     except Exception:
         # A server that rejects the response_format field: retry without it
         # (the reply is parsed defensively either way).
-        raw = llm.chat(ROUTER_SYSTEM_PROMPT, user, temperature=0.0, max_tokens=200, extra_body=_ROUTER_BODY_PLAIN)
+        raw = llm.chat(ROUTER_SYSTEM_PROMPT, user, temperature=0.0, max_tokens=300, extra_body=_ROUTER_BODY_PLAIN)
     return _extract_json(raw)
+
+
+def _columns(raw) -> tuple[str, ...]:
+    names: list[str] = []
+    for item in raw if isinstance(raw, list) else []:
+        name = " ".join(str(item).split())[:60] if isinstance(item, (str, int, float)) else ""
+        if name and name.lower() not in {n.lower() for n in names}:
+            names.append(name)
+    return tuple(names[:_MAX_SUGGESTED_COLUMNS])
 
 
 def _normalize(data: dict, message: str, has_attachments: bool) -> RouteDecision:
@@ -231,12 +282,29 @@ def _normalize(data: dict, message: str, has_attachments: bool) -> RouteDecision
     query = str(data.get("query", "")).strip()
     if action not in ACTIONS:
         return RouteDecision("search", message, "fallback")
+    if action == "answer":
+        action = "search"
 
     # With files attached the user is almost always asking about them.
     if action == "chat" and has_attachments:
         action = "search"
+    # Editing is suggested only for an attached file and a message that asks for a change: a model
+    # that says "edit" about anything else ("mad", "ok", a bare word) is guessing.
+    if action == "edit" and not (has_attachments and asks_for_change(message)):
+        action = "search"
 
-    if action != "search" or not query or len(query) > _MAX_QUERY_CHARS:
+    if action in SUGGESTED_ACTIONS:
+        rows = str(data.get("rows") or "").strip().lower()
+        suggestion = Suggestion(
+            mode=action,
+            columns=_columns(data.get("columns")) if action == "spreadsheet" else (),
+            rows=rows if action == "spreadsheet" and rows in ("document", "item") else None,
+        )
+        return RouteDecision("suggest", message, "model", suggestion)
+
+    if action == "keyword":
+        return RouteDecision("keyword", query or message, "model")
+    if action == "chat" or not query or len(query) > _MAX_QUERY_CHARS:
         query = message
     return RouteDecision(action, query, "model")
 
@@ -249,14 +317,24 @@ def decide_route(
     llm: LLMClient,
     attachment_names: Sequence[str] = (),
     documents_only: bool = False,
+    model_routing: bool = False,
 ) -> RouteDecision:
-    """documents_only: a question is never sent to chat (where the model answers from its own
-    knowledge) -- it is searched in the documents in scope; only small talk is chat."""
+    """What to do with a message the dashboard's toggles left open.
+
+    documents_only: a question is never sent to chat (where the model answers from its own
+    knowledge) -- it is searched in the documents in scope; only small talk is chat.
+
+    model_routing: every message the rules can't settle goes to the model, which picks between
+    answering, a keyword lookup, a comparison and chat, and may SUGGEST a full report, a spreadsheet or
+    an edit (action "suggest"). Suggestions are never started here: the user confirms them. Without it,
+    only follow-ups and unclear messages with files attached go to the model, as before."""
     text = message.strip()
 
     # 1. Rules: no model call.
-    # a request for everything about a subject: read all the documents, not just the best matches
+    # a request for everything about a subject: offered as a full report, which the user starts
     if looks_like_report(text):
+        if model_routing:
+            return RouteDecision("suggest", text, "rules", Suggestion("report"))
         return RouteDecision("report", text, "rules")
     # "summarize this file", "what does the document say": a question about the
     # attached file, nothing to resolve or rewrite
@@ -264,12 +342,16 @@ def decide_route(
         return RouteDecision("search", text, "rules")
     ambiguous_with_files = has_attachments and not looks_like_question(text)
     if not history and not ambiguous_with_files:
-        return RouteDecision("search", text, "rules")
+        # a plain first question is searched at once; anything else is the model's call
+        if not model_routing or (looks_like_question(text) and not _NEEDS_A_DECISION.search(text)):
+            return RouteDecision("search", text, "rules")
 
-    # 2. The model decides (follow-ups, unclear messages) -- and rewrites a
-    # follow-up into a standalone query. Never allowed to stop an answer.
+    # 2. The model decides -- and rewrites a follow-up into a standalone query.
+    # Never allowed to stop an answer.
     try:
         decision = _normalize(_ask_model(text, history, attachment_names, llm), text, has_attachments)
+        if not model_routing and decision.action not in ("search", "chat"):
+            decision = RouteDecision("search", decision.query, decision.source)
         if documents_only and decision.action == "chat" and looks_like_question(text):
             return RouteDecision("search", text, decision.source)
         return decision
