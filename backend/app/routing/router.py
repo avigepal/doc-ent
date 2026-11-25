@@ -42,6 +42,7 @@ ROUTE_LABELS = {
     "spreadsheet": "Building your spreadsheet…",
     "report_plan": "",
     "compare": "Comparing your documents…",
+    "task": "Working on it…",
     "suggest": "",
 }
 
@@ -318,6 +319,7 @@ def decide_route(
     attachment_names: Sequence[str] = (),
     documents_only: bool = False,
     model_routing: bool = False,
+    agent: bool = False,
 ) -> RouteDecision:
     """What to do with a message the dashboard's toggles left open.
 
@@ -327,13 +329,20 @@ def decide_route(
     model_routing: every message the rules can't settle goes to the model, which picks between
     answering, a keyword lookup, a comparison and chat, and may SUGGEST a full report, a spreadsheet or
     an edit (action "suggest"). Suggestions are never started here: the user confirms them. Without it,
-    only follow-ups and unclear messages with files attached go to the model, as before."""
+    only follow-ups and unclear messages with files attached go to the model, as before.
+
+    agent: what would be suggested is done instead, by the file agent (action "task", app/agent)."""
     text = message.strip()
+    if agent:
+        from app.agent.intent import is_work_request
+
+        if is_work_request(text) and not looks_like_report(text):
+            return RouteDecision("task", text, "rules")
 
     # 1. Rules: no model call.
     # a request for everything about a subject: offered as a full report, which the user starts
     if looks_like_report(text):
-        if model_routing:
+        if model_routing and not agent:
             return RouteDecision("suggest", text, "rules", Suggestion("report"))
         return RouteDecision("report", text, "rules")
     # "summarize this file", "what does the document say": a question about the
@@ -350,6 +359,8 @@ def decide_route(
     # Never allowed to stop an answer.
     try:
         decision = _normalize(_ask_model(text, history, attachment_names, llm), text, has_attachments)
+        if agent and decision.action == "suggest":
+            return RouteDecision("task", text, decision.source)
         if not model_routing and decision.action not in ("search", "chat"):
             decision = RouteDecision("search", decision.query, decision.source)
         if documents_only and decision.action == "chat" and looks_like_question(text):

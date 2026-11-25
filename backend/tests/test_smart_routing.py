@@ -103,6 +103,7 @@ def smart(client, monkeypatch):
     from app.config import settings
 
     monkeypatch.setattr(settings, "smart_routing", True)
+    monkeypatch.setattr(settings, "file_agent", False)
     monkeypatch.setattr(main, "_catalog_answer", MagicMock(return_value=None))
     return client
 

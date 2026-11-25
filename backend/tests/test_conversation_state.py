@@ -93,9 +93,10 @@ def test_deleting_the_chat_deletes_its_state(session):
 
 def test_deleting_a_summarized_message_drops_the_summary(session):
     first, second = _turn(session, "one"), _turn(session, "two")
-    save_state(session, CHAT, summary="about one", summary_through_id=first)
+    save_state(session, CHAT, summary="about one", summary_through_id=first, pending={"request": "two"})
     delete_query(session, second)
     assert load_state(session, CHAT).summary == "about one"
+    assert load_state(session, CHAT).pending is None  # it may repeat what the deleted message asked
     delete_query(session, first)
     state = load_state(session, CHAT)
     assert (state.summary, state.summary_through_id) == ("", 0)

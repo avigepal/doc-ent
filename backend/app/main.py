@@ -62,6 +62,8 @@ class QuestionRequest(BaseModel):
     sheet_rows: Literal["document", "item"] | None = None
     # the user pressed "Read them all" on the plan shown for a report over a big folder
     confirm_report: bool = False
+    # the user pressed "Build it" on the plan the file agent showed before reading many documents
+    confirm_task: bool = False
 
 app = FastAPI(title="Docent API")
 
@@ -470,10 +472,14 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
     (history_id) once this endpoint has recorded the completed turn —
     same recording /query does, just after the stream finishes instead
     of before responding."""
+    from app.agent import runner as agent_runner
+    from app.agent.intent import is_question, is_work_request, mentions_files, output_format_named
+    from app.agent.runner import TABLE_FORMATS, pending_answer
     from app.conversation.context import conversation_context
+    from app.conversation.state import load_state, note_files, save_state
     from app.editing.service import edit_events, need_file_events
     from app.history.store import link_exports, record_query
-    from app.routing.router import ROUTE_LABELS, RouteDecision, decide_route
+    from app.routing.router import ROUTE_LABELS, RouteDecision, decide_route, looks_like_report
     from app.search.answer_spec import parse_answer_spec
     from app.search.catalog import catalog_events
     from app.search.email_graph import email_events, parse_mail_question, parse_relation_question, relation_events
@@ -496,6 +502,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
         meta = {"sources": [], "grounded": False}
         extra = {"cross_doc": None, "statistical": None, "graph": None}
         export_ids: list[int] = []
+        steps: dict[int, dict] = {}  # what the file agent did, by step number
         route_action = ""
         recorded_id: int | None = None  # set when a worker already saved the report to History
 
@@ -505,6 +512,80 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
         def conversation() -> str:
             # the chat so far, for the model that writes the reply
             return conversation_context(session, payload.conversation_id, payload.before_history_id)
+
+        def task_route(query: str) -> str:
+            data = {"action": "task", "label": ROUTE_LABELS["task"], "query": query, "source": "rules"}
+            return sse({"event": "route", "data": data})
+
+        def agent_events(query: str, pending: dict | None = None):
+            return agent_runner.agent_stream(
+                session,
+                payload,
+                question=query,
+                pending=pending,
+                require_model=require_model,
+                search_answer=lambda standalone, scope: search_events(
+                    standalone, "agent", folders=list(scope.folders), file_ids=list(scope.file_ids) or None
+                ),
+            )
+
+        def search_events(
+            query: str,
+            source: str,
+            compare: bool = False,
+            folders: list[str] = payload.folders,
+            file_ids: list[int] | None = payload.file_ids,
+        ):
+            """The normal answer: search with the standalone version of the question, so a follow-up like
+            "more about this" retrieves what it refers to."""
+            # "in detail", "as a table with columns ...": the wording sets the answer's shape,
+            # and a detailed answer reads more passages (app/search/answer_spec.py)
+            spec = parse_answer_spec(payload.question)
+            [query_embedding] = _embedder.embed([query])
+
+            def search(k: int, ids: list[int] | None):
+                return retrieve_top_k(
+                    session,
+                    query_embedding,
+                    k=k,
+                    raw_dir=_raw_dir,
+                    folders=folders,
+                    author=payload.author,
+                    title=payload.title,
+                    query_text=query,
+                    file_ids=ids,
+                )
+
+            # attached files each get their share of passages (app/search/scoped_retrieval.py)
+            chunks = retrieve_covering_files(search, spec.retrieval_k(payload.k), file_ids)
+            threshold = threshold_for(file_ids, SIMILARITY_THRESHOLD)
+            found = bool(chunks) and max(c.score for c in chunks) >= threshold
+            if not found and source == "message" and not compare and settings.file_agent and not is_question(payload.question):
+                # a phrase that matches nothing as it stands: the agent looks at what it could mean, once
+                label = ROUTE_LABELS["task"]
+                yield {"event": "route", "data": {"action": "task", "label": label, "query": payload.question, "source": "rules"}}
+                yield from agent_events(payload.question)
+                return
+            # Correlate (and questions that ask about relationships or numbers) read the whole scope:
+            # widely retrieved passages for the comparison, and every spreadsheet for the statistics.
+            compare_chunks = None
+            tables = {}
+            if compare or wants_cross_document(query):
+                from app.search.numeric_tables import load_numeric_tables
+
+                compare_chunks = retrieve_covering_files(search, settings.correlate_candidates, file_ids)
+                tables = load_numeric_tables(session, _raw_dir, folders, file_ids)
+            yield from stream_query(
+                query,
+                chunks,
+                tables,
+                _text_llm,
+                spec=spec,
+                compare=compare,
+                compare_chunks=compare_chunks,
+                similarity_threshold=threshold,
+                conversation=conversation(),
+            )
 
         def route_event(action: str, query: str) -> str:
             return sse({"event": "route", "data": {"action": action, "label": "", "query": query, "source": "rules"}})
@@ -519,10 +600,34 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
             # the "Correlate" toggle: a normal grounded answer, plus findings compared across the documents it drew on
             forced_correlate = payload.mode == "correlate"
             forced = forced_report or forced_edit or forced_sheet or forced_correlate
+            # the file agent does what a message asks for (app/agent); a toggle or a quoted term is never its call
+            agent_on = settings.file_agent and not forced
+            pending = None  # the agent's question this message answers
+            to_agent = agent_on and payload.confirm_task
+            if agent_on and not to_agent and not _is_quoted(question):
+                state = load_state(session, payload.conversation_id)
+                if not payload.before_history_id and isinstance(state.pending, dict):
+                    pending = pending_answer(state, question)
+                    if pending is None and state.pending.get("kind") != "plan":
+                        save_state(session, payload.conversation_id, pending=None)
+                to_agent = pending is not None
+            table_file = agent_on and output_format_named(question) in TABLE_FORMATS
             # a change to the report this chat just made ("make it shorter") reuses its notes
-            followup = None if forced else _report_followup(session, payload)
-            catalog = None if (forced or followup) else _catalog_answer(session, payload, _raw_dir)
-            if forced_sheet:
+            followup = None if (forced or to_agent or table_file) else _report_followup(session, payload)
+            if agent_on and not to_agent and followup is None and not _is_quoted(question):
+                # with nothing selected, only a request that is about files is work; the rest is chat
+                about_files = not payload.chat_only or bool(
+                    output_format_named(question) or mentions_files(question) or state.scope or state.file_ids
+                )
+                to_agent = (
+                    about_files and is_work_request(question) and (table_file or not looks_like_report(question))
+                )
+            catalog = None if (forced or followup or to_agent) else _catalog_answer(session, payload, _raw_dir)
+            if to_agent:
+                route_action = "task"
+                yield task_route(question)
+                events = agent_events(question, pending)
+            elif forced_sheet:
                 from app.search.spreadsheet import spreadsheet_stream
 
                 require_model()
@@ -657,6 +762,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                         attachment_names=_attachment_names(session, payload.file_ids),
                         documents_only=settings.documents_only,
                         model_routing=settings.smart_routing,
+                        agent=agent_on,
                     )
                     if decision.action == "keyword":
                         # the model's terms, or the message's own when it gave none that can be looked up
@@ -688,6 +794,8 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                     events = mail_stream
                 elif decision.action == "report":
                     events = _report_stream(session, payload)
+                elif decision.action == "task":
+                    events = agent_events(question)
                 elif decision.action == "chat":
                     events = stream_query(question, [], {}, _text_llm, chat_only=True, conversation=conversation())
                 elif decision.action == "suggest" and decision.suggestion is not None:
@@ -695,48 +803,8 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
 
                     events = suggestion_events(question, decision.suggestion)
                 else:
-                    # search with the standalone version of the question, so a follow-up
-                    # like "more about this" retrieves what it refers to
-                    # "in detail", "as a table with columns ...": the wording sets the answer's shape,
-                    # and a detailed answer reads more passages (app/search/answer_spec.py)
-                    spec = parse_answer_spec(question)
-                    [query_embedding] = _embedder.embed([decision.query])
-
-                    def search(k: int, file_ids: list[int] | None):
-                        return retrieve_top_k(
-                            session,
-                            query_embedding,
-                            k=k,
-                            raw_dir=_raw_dir,
-                            folders=payload.folders,
-                            author=payload.author,
-                            title=payload.title,
-                            query_text=decision.query,
-                            file_ids=file_ids,
-                        )
-
-                    # attached files each get their share of passages (app/search/scoped_retrieval.py)
-                    chunks = retrieve_covering_files(search, spec.retrieval_k(payload.k), payload.file_ids)
-                    # Correlate (and questions that ask about relationships or numbers) read the whole scope:
-                    # widely retrieved passages for the comparison, and every spreadsheet for the statistics.
-                    compare_chunks = None
-                    tables = {}
-                    compare = forced_correlate or decision.action == "compare"
-                    if compare or wants_cross_document(decision.query):
-                        from app.search.numeric_tables import load_numeric_tables
-
-                        compare_chunks = retrieve_covering_files(search, settings.correlate_candidates, payload.file_ids)
-                        tables = load_numeric_tables(session, _raw_dir, payload.folders, payload.file_ids)
-                    events = stream_query(
-                        decision.query,
-                        chunks,
-                        tables,
-                        _text_llm,
-                        spec=spec,
-                        compare=compare,
-                        compare_chunks=compare_chunks,
-                        similarity_threshold=threshold_for(payload.file_ids, SIMILARITY_THRESHOLD),
-                        conversation=conversation(),
+                    events = search_events(
+                        decision.query, "message", compare=forced_correlate or decision.action == "compare"
                     )
 
             for evt in events:
@@ -753,6 +821,8 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                     continue  # bookkeeping for this endpoint, not for the client
                 elif evt["event"] == "file":
                     export_ids.append(evt["data"]["id"])
+                elif evt["event"] == "step":
+                    steps[evt["data"]["id"]] = evt["data"]
                 yield sse(evt)
         except ModelUnavailable as exc:
             yield sse({"event": "error", "data": {"message": str(exc), "code": "model_unavailable"}})
@@ -787,7 +857,10 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
             route=route_action,
             # a chat with files attached searched exactly those; History shows them as its scope
             attached_filenames=_attachment_names(session, payload.file_ids),
+            file_ids=payload.file_ids,
+            steps=list(steps.values()) or None,
         )
+        note_files(session, payload.conversation_id, payload.file_ids)
         link_exports(session, export_ids, history_id)
         yield f"event: done\ndata: {json.dumps({'history_id': history_id})}\n\n"
         _summarize_later(session, payload.conversation_id)

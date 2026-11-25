@@ -251,7 +251,13 @@ def delete_query(session: Session, history_id: int) -> bool:
     record = session.get(QueryHistoryRecord, history_id)
     if record is None:
         return False
-    # a summary that may tell what this message said must not outlive it
+    # what may tell what this message said must not outlive it: the summary, a waiting question or plan
+    session.execute(
+        update(ConversationStateRecord)
+        .where(ConversationStateRecord.conversation_id == record.conversation_id)
+        .values(pending=None)
+        .execution_options(synchronize_session="fetch")
+    )
     session.execute(
         update(ConversationStateRecord)
         .where(

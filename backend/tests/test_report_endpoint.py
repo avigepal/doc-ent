@@ -218,6 +218,8 @@ def test_an_edit_sounding_message_without_the_toggle_is_not_an_edit(client, monk
     monkeypatch.setattr(editing, "edit_events", MagicMock(side_effect=AssertionError("edited without the toggle")))
     monkeypatch.setattr(main, "_catalog_answer", MagicMock(return_value=None))
 
+    # without the file agent (which would ask which documents), only the toggle edits
+    monkeypatch.setattr(settings, "file_agent", False)
     # the chat-only path needs no retrieval: the point is that it never reaches edit_events
     events = _post(client, question="rewrite this file in French", chat_only=True)
 
