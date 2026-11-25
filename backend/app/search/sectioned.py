@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Iterator, Protocol
 
 from app.search.answer_spec import THOROUGH, AnswerSpec
-from app.search.ask import GROUNDED_SYSTEM_PROMPT
+from app.search.ask import GROUNDED_SYSTEM_PROMPT, with_conversation
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +143,14 @@ def _outline_text(sections: list[Section], current: int) -> str:
     return "\n".join(lines)
 
 
-def section_events(question: str, context: str, spec: AnswerSpec, sections: list[Section], llm: LLMClient) -> Iterator[dict]:
+def section_events(
+    question: str,
+    context: str,
+    spec: AnswerSpec,
+    sections: list[Section],
+    llm: LLMClient,
+    conversation: str = "",
+) -> Iterator[dict]:
     """Status and token events for the whole answer, one section at a time."""
     system = GROUNDED_SYSTEM_PROMPT + spec.instructions() + SECTION_SYSTEM_RULES
     produced_any = False
@@ -155,7 +162,8 @@ def section_events(question: str, context: str, spec: AnswerSpec, sections: list
             f'Write only section {i + 1}, "{section.title}".'
         )
         started = False
-        for piece in llm.chat_stream(system=system, user=prompt):
+        section_system, section_prompt = with_conversation(conversation, system, prompt)
+        for piece in llm.chat_stream(system=section_system, user=section_prompt):
             if not started:
                 started = True
                 lead = "\n\n" if produced_any else ""

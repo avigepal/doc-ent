@@ -433,6 +433,22 @@ def cancel_report_job(job_id: str, session: Session = Depends(get_session)) -> d
 logger = logging.getLogger(__name__)
 
 
+def _summarize_later(session: Session, conversation_id: str) -> None:
+    """Asks a worker to fold the chat's older turns into its summary. Never an error for the user: without
+    it, the next reply is only written with fewer old turns."""
+    if not conversation_id:
+        return
+    try:
+        from app.conversation.context import summary_due
+
+        if summary_due(session, conversation_id):
+            from app.tasks.conversation import refresh
+
+            refresh.apply_async(args=[conversation_id], queue="correlate", retry=False)
+    except Exception:
+        logger.warning("could not queue the conversation summary", exc_info=True)
+
+
 def _is_quoted(message: str) -> bool:
     text = message.strip()
     return len(text) >= 2 and text[0] in "\"'“‘" and text[-1] in "\"'”’"
@@ -454,6 +470,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
     (history_id) once this endpoint has recorded the completed turn —
     same recording /query does, just after the stream finishes instead
     of before responding."""
+    from app.conversation.context import conversation_context
     from app.editing.service import edit_events, need_file_events
     from app.history.store import link_exports, record_query
     from app.routing.router import ROUTE_LABELS, RouteDecision, decide_route
@@ -484,6 +501,10 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
 
         def sse(evt: dict) -> str:
             return f"event: {evt['event']}\ndata: {json.dumps(evt['data'])}\n\n"
+
+        def conversation() -> str:
+            # the chat so far, for the model that writes the reply
+            return conversation_context(session, payload.conversation_id, payload.before_history_id)
 
         def route_event(action: str, query: str) -> str:
             return sse({"event": "route", "data": {"action": action, "label": "", "query": query, "source": "rules"}})
@@ -584,7 +605,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                 require_model()
                 route_action = "chat"
                 yield route_event(route_action, question)
-                events = stream_query(question, [], {}, _text_llm, chat_only=True)
+                events = stream_query(question, [], {}, _text_llm, chat_only=True, conversation=conversation())
             else:
                 # The model decides what the message needs (search / edit a file / chat) --
                 # but only when the rules can't; see app/routing/router.py.
@@ -668,7 +689,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                 elif decision.action == "report":
                     events = _report_stream(session, payload)
                 elif decision.action == "chat":
-                    events = stream_query(question, [], {}, _text_llm, chat_only=True)
+                    events = stream_query(question, [], {}, _text_llm, chat_only=True, conversation=conversation())
                 elif decision.action == "suggest" and decision.suggestion is not None:
                     from app.routing.suggestions import suggestion_events
 
@@ -715,6 +736,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                         compare=compare,
                         compare_chunks=compare_chunks,
                         similarity_threshold=threshold_for(payload.file_ids, SIMILARITY_THRESHOLD),
+                        conversation=conversation(),
                     )
 
             for evt in events:
@@ -768,6 +790,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
         )
         link_exports(session, export_ids, history_id)
         yield f"event: done\ndata: {json.dumps({'history_id': history_id})}\n\n"
+        _summarize_later(session, payload.conversation_id)
 
     return StreamingResponse(event_source(), media_type="text/event-stream")
 

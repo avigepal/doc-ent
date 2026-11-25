@@ -43,6 +43,17 @@ GROUNDED_SYSTEM_PROMPT = (
 )
 
 
+# Added to a prompt that also carries the conversation so far (app/conversation/context.py).
+NOT_A_SOURCE_RULE = "Earlier turns only explain what the question refers to. They are not a source."
+
+
+def with_conversation(conversation: str, system: str, user: str) -> tuple[str, str]:
+    """The prompts with the conversation in front of the question; unchanged when there is none."""
+    if not conversation:
+        return system, user
+    return f"{system}\n\n{NOT_A_SOURCE_RULE}", f"{conversation}\n\n{user}"
+
+
 class LLMClient(Protocol):
     def chat(self, system: str, user: str, temperature: float = 0.2) -> str: ...
 

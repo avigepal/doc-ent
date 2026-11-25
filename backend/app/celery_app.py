@@ -12,6 +12,8 @@ celery_app.conf.task_routes = {
     # shares the correlate worker, which already reaches the embedding server
     "app.tasks.index.*": {"queue": "correlate"},
     "app.tasks.report.*": {"queue": "report"},
+    # shares the correlate worker too: short calls to the text model
+    "app.tasks.conversation.*": {"queue": "correlate"},
 }
 
 # Queue names must match docker-compose.yml's celery-* service `-Q` flags.
@@ -28,4 +30,5 @@ import app.tasks.summarize  # noqa: E402,F401
 import app.tasks.correlate  # noqa: E402,F401
 import app.tasks.index  # noqa: E402,F401
 import app.tasks.report  # noqa: E402,F401
+import app.tasks.conversation  # noqa: E402,F401
 import app.job_cleanup  # noqa: E402,F401

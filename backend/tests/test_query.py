@@ -195,3 +195,41 @@ def test_attached_files_below_the_threshold_are_still_answered_from():
     events = list(query.stream_query("q", chunks, {}, LLM(), similarity_threshold=0.0))
     assert events[0]["data"]["grounded"] is True
     assert "".join(e["data"]["text"] for e in events if e["event"] == "token") == "From your documents."
+
+
+# ---------- the conversation so far ----------
+
+EARLIER_RULE = "Earlier turns only explain what the question refers to. They are not a source."
+
+
+def test_the_answer_model_sees_the_conversation_before_the_question():
+    llm = FakeLLM("ok")
+    list(stream_query("and his phone?", [_chunk("a.pdf", "text")], {}, llm, conversation="Earlier: X"))
+    system, user = llm.calls[0]
+    assert user.index("Earlier: X") < user.index("Question:")
+    assert EARLIER_RULE in system
+
+
+def test_without_a_conversation_the_prompts_are_unchanged():
+    plain, empty = FakeLLM("ok"), FakeLLM("ok")
+    list(stream_query("q", [_chunk("a.pdf", "text")], {}, plain))
+    list(stream_query("q", [_chunk("a.pdf", "text")], {}, empty, conversation=""))
+    assert plain.calls == empty.calls
+    assert plain.calls[0][1] == "Question: q\n\nSources:\n[1] (from a.pdf — H)\ntext"
+    assert EARLIER_RULE not in plain.calls[0][0]
+
+
+def test_a_direct_chat_also_sees_the_conversation():
+    llm = FakeLLM("ok")
+    list(stream_query("and then?", [], {}, llm, chat_only=True, conversation="Earlier: X"))
+    assert "Earlier: X" in llm.calls[0][1] and "and then?" in llm.calls[0][1]
+
+
+def test_an_answer_written_in_sections_sees_the_conversation():
+    from app.search.answer_spec import AnswerSpec
+    from app.search.sectioned import Section, section_events
+
+    llm = FakeLLM("ok")
+    list(section_events("q", "ctx", AnswerSpec(), [Section("A", "a")], llm, conversation="Earlier: X"))
+    system, user = llm.calls[0]
+    assert "Earlier: X" in user and EARLIER_RULE in system

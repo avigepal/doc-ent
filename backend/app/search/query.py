@@ -17,7 +17,13 @@ import pandas as pd
 
 from app.config import settings
 from app.search.answer_spec import AnswerSpec
-from app.search.ask import GROUNDED_SYSTEM_PROMPT, NOT_FOUND_MESSAGE, answer_grounded, build_context
+from app.search.ask import (
+    GROUNDED_SYSTEM_PROMPT,
+    NOT_FOUND_MESSAGE,
+    answer_grounded,
+    build_context,
+    with_conversation,
+)
 from app.search.correlate import (
     COMPARE_MIN_SCORE,
     CorrelationReport,
@@ -127,6 +133,7 @@ def stream_query(
     spec: AnswerSpec | None = None,
     compare: bool = False,
     compare_chunks: list[RetrievedChunk] | None = None,
+    conversation: str = "",
 ) -> Iterator[StreamEvent]:
     """Streaming counterpart to run_query/run_chat — yields events instead
     of returning one QueryResult, so a caller (see app/main.py's
@@ -145,10 +152,13 @@ def stream_query(
     any generation starts), then zero or more "token" (answer text
     pieces, concatenate in order for the full answer), then exactly one
     "extra" (cross_doc/statistical, both None for chat_only or an
-    ungrounded answer)."""
+    ungrounded answer).
+
+    `conversation`: the chat so far as text (app/conversation/context.py), so the answer can resolve
+    what a follow-up refers to."""
     if chat_only:
         yield {"event": "meta", "data": {"sources": [], "grounded": False}}
-        yield from _stream_answer(llm, chat_system_prompt(), question)
+        yield from _stream_answer(llm, *with_conversation(conversation, chat_system_prompt(), question))
         yield {"event": "extra", "data": {"cross_doc": None, "statistical": None}}
         return
 
@@ -172,14 +182,14 @@ def stream_query(
     )
     if sections:
         written = False
-        for event in section_events(question, context, spec, sections, llm):
+        for event in section_events(question, context, spec, sections, llm, conversation=conversation):
             written = written or event["event"] == "token"
             yield event
         if not written:
             yield {"event": "token", "data": {"text": EMPTY_ANSWER_MESSAGE}}
     else:
         system = GROUNDED_SYSTEM_PROMPT + (spec.instructions() if spec else "")
-        yield from _stream_answer(llm, system, prompt)
+        yield from _stream_answer(llm, *with_conversation(conversation, system, prompt))
 
     if compare:
         # the Correlate toggle: compare the passages that matched this answer, across their documents
