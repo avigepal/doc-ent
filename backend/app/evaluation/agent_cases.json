@@ -1,0 +1,11 @@
+[
+  {"turns": ["make a excel from these files"], "file": ["xlsx"]},
+  {"turns": ["make a excel of {person}"], "file": ["xlsx"]},
+  {"turns": ["i need exel sheet of {person} details"], "file": ["xlsx"]},
+  {"turns": ["csv of everything about {person}"], "file": ["csv"]},
+  {"turns": ["can you make a spreadsheet of all documents with their dates?"], "file": ["xlsx"]},
+  {"turns": ["make a excel of {person}", "add a column for the date"], "file": ["xlsx"]},
+  {"turns": ["make a excel of {person}", "now as csv"], "file": ["csv"]},
+  {"turns": ["make a excel of Zzyzx Qwertov"], "file": null, "may_ask": true},
+  {"turns": ["who is {person}?"], "file": null, "route": ["search"]}
+]
