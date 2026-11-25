@@ -128,7 +128,6 @@ def test_a_question_is_answered_by_search(run, called):
         {"workflow": "tables", "files": []},
         "no json at all",
         "",
-        httpx.ReadTimeout("slow"),
     ],
 )
 def test_when_nothing_works_out_the_reply_says_so(run, called, reply):
@@ -163,6 +162,20 @@ def test_a_plan_is_passed_on(run, monkeypatch):
     assert drive(run, SHEET)[0].kind == "plan"
 
 
-def test_a_server_that_is_down_is_reported(run, called):
-    with pytest.raises(httpx.ConnectError):
-        drive(run, httpx.ConnectError("down"))
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.ConnectError("down"),
+        httpx.ReadTimeout("slow"),
+        httpx.HTTPStatusError("loading", request=httpx.Request("POST", "http://x"), response=httpx.Response(503)),
+    ],
+)
+def test_a_server_problem_is_not_blamed_on_the_wording(run, called, error):
+    with pytest.raises(type(error)):
+        drive(run, error)
+
+
+def test_a_reason_that_names_a_file_is_kept(run):
+    assert fallback.user_message("Error: salary_2024.pdf has no tables. Build one from its text with build_spreadsheet instead.") == (
+        "I couldn't make that file. salary_2024.pdf has no tables."
+    )

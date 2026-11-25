@@ -255,3 +255,49 @@ def _noting(original, order):
         order.append(("sent", None))
 
     return stream_response
+
+
+# ---------- found in review ----------
+
+
+def test_regenerating_an_answered_turn_resumes_the_same_request(chat, monkeypatch):
+    record = SimpleNamespace(id=4, conversation_id="c", question="Pune", task=PENDING)
+    monkeypatch.setattr(store, "get_query", lambda session, i: record if i == 4 else None)
+    chat.post(question="Pune", conversation_id="c", folders=["x"], before_history_id=4)
+    assert chat.agent[0][1] == PENDING and chat.searched == []
+    chat.post(question="Pune", conversation_id="other", folders=["x"], before_history_id=4)  # not that chat's turn
+    assert len(chat.agent) == 1
+
+
+def test_the_resumed_request_is_kept_with_the_turn(chat, monkeypatch):
+    def agent_stream(session, payload, *, question, **hooks):
+        yield {"event": "task", "data": PENDING}
+        yield {"event": "token", "data": {"text": "x"}}
+
+    monkeypatch.setattr(runner, "agent_stream", agent_stream)
+    events = chat.post(question="make a excel", folders=["x"], conversation_id="c")
+    assert chat.client.record_query.call_args.kwargs["task"] == PENDING
+    assert not any(n == "task" for n, _ in events)  # bookkeeping, not for the browser
+
+
+def test_text_pasted_into_a_direct_chat_is_worked_on_there(chat):
+    message = "rewrite this text in a formal tone: hi bob, the thing is late and we are sorry about it all"
+    assert actions(chat.post(question=message, chat_only=True)) == ["chat"]
+    assert actions(chat.post(question="fix this letter:\nDear Sir, i has a question", chat_only=True)) == ["chat"]
+    assert chat.agent == []
+
+
+def test_a_long_quoted_text_never_reaches_the_agent(chat):
+    quoted = '"make the supplier responsible for every delay that is caused by its own staff or agents abroad"'
+    chat.chunks = [RetrievedChunk("a.pdf", "", "text", 0.9)]
+    chat.post(question=quoted, folders=["x"])
+    assert chat.agent == [] and chat.searched == [quoted]
+
+
+def test_the_router_does_not_see_later_turns_on_a_regenerate(monkeypatch):
+    import app.conversation.context as context
+
+    seen = []
+    monkeypatch.setattr(context, "recent_turns", lambda session, cid, before: seen.append((cid, before)) or [])
+    main._recent_turns(None, "c", before_id=7)
+    assert seen == [("c", 7)]

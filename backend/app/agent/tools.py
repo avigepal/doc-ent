@@ -26,8 +26,8 @@ from app.agent.excel import (
     subject_hits,
     tables_of,
 )
-from app.agent.intent import output_format_named
-from app.agent.scope import AgentScope, BadRef, scope_conditions
+from app.agent.intent import is_work_request, output_format_named, same_words
+from app.agent.scope import AgentScope, BadRef, made_before, scope_conditions
 from app.agent.types import COLUMN_KINDS, AgentColumn, Built, NeedsPlan, ToolProblem
 from app.export.tables import Table
 from app.models import ExportHistoryRecord, FileRecord, QueryHistoryRecord
@@ -68,6 +68,12 @@ class AgentRun:
     notes: list[str] = field(default_factory=list)
     last_task: dict | None = None
     asked: bool = False
+    answer: str = ""  # what the user answered to the agent's question
+
+    @property
+    def full_request(self) -> str:
+        """The user's own words: what they asked for, and what they answered."""
+        return f"{self.request}\n({self.answer})" if self.answer else self.request
 
     @property
     def made_ids(self) -> list[int]:
@@ -77,7 +83,7 @@ class AgentRun:
 @dataclass
 class ToolResult:
     text: str
-    # set when the task stops here: "question" | "plan" | "handover"
+    # set when the task stops here: "question" | "plan" | "handover" | "answer" | "not_found"
     ends: str | None = None
     data: dict | None = None
     failed: bool = False
@@ -175,6 +181,18 @@ TOOLS = [
         ["kind", "instruction"],
     ),
     _tool(
+        "answer_question",
+        "The user wants information, not a file: hand over one complete question, to be answered from the documents.",
+        {"question": {"type": "string"}},
+        ["question"],
+    ),
+    _tool(
+        "report_not_found",
+        "The documents do not hold what was asked for, and you have looked. Say what you looked for, in a few words.",
+        {"looked_for": {"type": "string", "description": 'Like "anyone called John Smith".'}},
+        ["looked_for"],
+    ),
+    _tool(
         "ask_user",
         "Ask one short question, only when two readings would give clearly different files and looking cannot "
         "settle it. Ends your turn.",
@@ -199,6 +217,8 @@ STEP_TEXT: dict[str, Callable[[dict], str]] = {
     "build_spreadsheet": lambda a: "Building the spreadsheet",
     "export_tables": lambda a: "Exporting the tables",
     "run_workflow": lambda a: "Starting the edit" if a.get("kind") == "edit" else "Starting the report",
+    "answer_question": lambda a: "Answering from your documents",
+    "report_not_found": lambda a: "Finishing",
     "ask_user": lambda a: "Asking a question",
 }
 
@@ -290,7 +310,7 @@ def made_rows(session: Session, scope: AgentScope) -> list[tuple[int, str]]:
     query = (
         select(ExportHistoryRecord.id, ExportHistoryRecord.stored_path)
         .join(QueryHistoryRecord, QueryHistoryRecord.id == ExportHistoryRecord.query_history_id)
-        .where(QueryHistoryRecord.conversation_id == scope.conversation_id)
+        .where(QueryHistoryRecord.conversation_id == scope.conversation_id, *made_before(scope))
         .order_by(ExportHistoryRecord.id.desc())
         .limit(20)
     )
@@ -491,8 +511,20 @@ def _run_workflow(run: AgentRun, args: dict) -> ToolResult:
         raise ToolProblem("A file was already made for this request. Finish now; the user can ask for the rest next.")
     if kind == "edit" and not run.has_edit_files:
         raise ToolProblem("Editing needs a file attached to this chat. Ask the user to attach it.")
-    instruction = _text(args, "instruction") or run.request
-    return ToolResult("", "handover", {"kind": kind, "instruction": instruction[:2000]})
+    # the editors depend on the exact wording ("replace X with Y"), so the user's own words go to them
+    return ToolResult("", "handover", {"kind": kind, "instruction": run.full_request})
+
+
+def _answer_question(run: AgentRun, args: dict) -> ToolResult:
+    question = _text(args, "question", required=True)[:500]
+    if is_work_request(run.request) and same_words(question, run.request):
+        raise ToolProblem("That is the request itself, not a question. Make the file, or ask what is missing.")
+    return ToolResult("", "answer", {"question": question})
+
+
+def _report_not_found(run: AgentRun, args: dict) -> ToolResult:
+    looked_for = " ".join(_text(args, "looked_for", required=True).split())[:150].rstrip(".")
+    return ToolResult(f"I couldn't find {looked_for} in these documents.", "not_found")
 
 
 def _ask_user(run: AgentRun, args: dict) -> ToolResult:
@@ -511,6 +543,8 @@ _LOOKING = {
     "read_file": _read_file,
     "list_tables": _list_tables,
     "run_workflow": _run_workflow,
+    "answer_question": _answer_question,
+    "report_not_found": _report_not_found,
     "ask_user": _ask_user,
 }
 _MAKING = {"build_spreadsheet": _making(_build_spreadsheet), "export_tables": _making(_export_tables)}

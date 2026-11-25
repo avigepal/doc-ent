@@ -327,15 +327,15 @@ def create_folder_endpoint(payload: CreateFolderRequest) -> dict:
     return {"created": folder_name}
 
 
-def _recent_turns(session: Session, conversation_id: str, limit: int = 3) -> list[tuple[str, str]]:
+def _recent_turns(
+    session: Session, conversation_id: str, limit: int = 3, before_id: int | None = None
+) -> list[tuple[str, str]]:
     """The last few (question, answer) pairs of this chat, oldest first --
-    what the router needs to resolve a follow-up like "tell me more"."""
-    if not conversation_id:
-        return []
-    from app.history.store import list_queries
+    what the router needs to resolve a follow-up like "tell me more".
+    `before_id`: only what came before the reply being regenerated."""
+    from app.conversation.context import recent_turns
 
-    records = list_queries(session, limit=limit, conversation_id=conversation_id)
-    return [(r.question, r.answer) for r in reversed(records)]
+    return [(t.question, t.answer) for t in recent_turns(session, conversation_id, before_id)[-limit:]]
 
 
 def _attachment_names(session: Session, file_ids: list[int] | None) -> list[str]:
@@ -478,13 +478,13 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
     same recording /query does, just after the stream finishes instead
     of before responding."""
     from app.agent import runner as agent_runner
-    from app.agent.intent import is_question, is_work_request, mentions_files, output_format_named
+    from app.agent.intent import carries_text, is_question, is_work_request, mentions_files, output_format_named
     from app.agent.runner import TABLE_FORMATS, pending_answer
     from app.agent.scope import resolve_scope
     from app.conversation.context import conversation_context
     from app.conversation.state import load_state, note_files, save_state
     from app.editing.service import edit_events, need_file_events
-    from app.history.store import link_exports, record_query
+    from app.history.store import get_query, link_exports, record_query
     from app.routing.router import ROUTE_LABELS, RouteDecision, decide_route, looks_like_report
     from app.search.answer_spec import parse_answer_spec
     from app.search.catalog import catalog_events
@@ -510,6 +510,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
         extra = {"cross_doc": None, "statistical": None, "graph": None}
         export_ids: list[int] = []
         steps: dict[int, dict] = {}  # what the file agent did, by step number
+        task: dict | None = None  # the agent's question this message answered
         route_action = ""
         recorded_id: int | None = None  # set when a worker already saved the report to History
 
@@ -567,7 +568,9 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
             chunks = retrieve_covering_files(search, spec.retrieval_k(payload.k), file_ids)
             threshold = threshold_for(file_ids, SIMILARITY_THRESHOLD)
             found = bool(chunks) and max(c.score for c in chunks) >= threshold
-            if not found and source == "message" and not compare and settings.file_agent and not is_question(payload.question):
+            # (source "message": the user's own message, not a question the agent worked out)
+            may_ask_agent = source == "message" and settings.file_agent and not _is_quoted(payload.question)
+            if not found and may_ask_agent and not compare and not is_question(payload.question):
                 # a phrase that matches nothing as it stands: the agent looks at what it could mean, once
                 label = ROUTE_LABELS["task"]
                 yield {"event": "route", "data": {"action": "task", "label": label, "query": payload.question, "source": "rules"}}
@@ -611,6 +614,16 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
             agent_on = settings.file_agent and not forced
             pending = None  # the agent's question this message answers
             to_agent = agent_on and payload.confirm_task
+            if agent_on and payload.before_history_id and payload.conversation_id:
+                # regenerating a message that answered the agent: it resumes the same request
+                again = get_query(session, payload.before_history_id)
+                if (
+                    again is not None
+                    and again.conversation_id == payload.conversation_id
+                    and again.question == question
+                    and isinstance(again.task, dict)
+                ):
+                    pending, to_agent = again.task, True
             if agent_on and not to_agent and not _is_quoted(question):
                 state = load_state(session, payload.conversation_id)
                 if payload.chat_only and (state.scope or state.file_ids):
@@ -634,7 +647,9 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
             followup = None if (forced or to_agent or table_file) else _report_followup(session, payload)
             if agent_on and not to_agent and followup is None and not _is_quoted(question):
                 # with nothing selected, only a request that is about files is work; the rest is chat
-                about_files = not payload.chat_only or bool(output_format_named(question) or mentions_files(question))
+                about_files = not payload.chat_only or (
+                    not carries_text(question) and bool(output_format_named(question) or mentions_files(question))
+                )
                 to_agent = (
                     about_files and is_work_request(question) and (table_file or not looks_like_report(question))
                 )
@@ -773,12 +788,12 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                     decision = decide_route(
                         question,
                         has_attachments=bool(payload.file_ids),
-                        history=_recent_turns(session, payload.conversation_id),
+                        history=_recent_turns(session, payload.conversation_id, before_id=payload.before_history_id),
                         llm=_text_llm,
                         attachment_names=_attachment_names(session, payload.file_ids),
                         documents_only=settings.documents_only,
                         model_routing=settings.smart_routing,
-                        agent=agent_on,
+                        agent=agent_on and not _is_quoted(question),
                     )
                     if decision.action == "keyword":
                         # the model's terms, or the message's own when it gave none that can be looked up
@@ -839,6 +854,9 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                 elif evt["event"] == "recorded":
                     recorded_id = evt["data"]["history_id"]
                     continue  # bookkeeping for this endpoint, not for the client
+                elif evt["event"] == "task":
+                    task = evt["data"]
+                    continue  # kept with the turn, not for the client
                 elif evt["event"] == "file":
                     export_ids.append(evt["data"]["id"])
                 elif evt["event"] == "step":
@@ -879,6 +897,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
             attached_filenames=_attachment_names(session, payload.file_ids),
             file_ids=payload.file_ids,
             steps=list(steps.values()) or None,
+            task=task,
         )
         note_files(session, payload.conversation_id, payload.file_ids)
         link_exports(session, export_ids, history_id)

@@ -184,6 +184,9 @@ class QueryHistoryRecord(Base):
     file_ids: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     # What the file agent did ([{id, text, state}]), so a restored chat can show it; NULL for other replies.
     steps: Mapped[list | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    # When this message answered the agent's question: that question and the request it resumed, so the reply
+    # can be regenerated; NULL for other messages.
+    task: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 

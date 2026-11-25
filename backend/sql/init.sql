@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS query_history (
     conversation_id TEXT NOT NULL DEFAULT '',
     file_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
     steps JSONB,
+    task JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

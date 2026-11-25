@@ -30,16 +30,16 @@ def world(monkeypatch, tmp_path):
         for key, value in fields.items():
             setattr(holder.state, key, value)
 
-    def loop(run, context, wants_file):
+    def loop(run, context):
         holder.loops += 1
-        holder.runs.append((run, context, wants_file))
+        holder.runs.append((run, context))
         yield {"event": "step", "data": {"id": 1, "text": "Looking", "state": "done"}}
         outcome = holder.outcomes.pop(0) if len(holder.outcomes) > 1 else holder.outcomes[0]
         return outcome(run) if callable(outcome) else outcome
 
     def fallback(run, context, steps=None):
         holder.fell_back += 1
-        holder.runs.append((run, context, None))
+        holder.runs.append((run, context))
         if False:
             yield
         return holder.fallbacks[0]
@@ -114,16 +114,11 @@ def test_only_a_question_can_be_answered(monkeypatch):
 
 def test_a_finished_task(world):
     events = list(stream(world))
-    run, context, wants_file = world.runs[0]
-    assert run.request == "make a excel of John" and "Earlier: payroll" in context and wants_file
+    run, context = world.runs[0]
+    assert run.request == "make a excel of John" and "Earlier: payroll" in context
     assert not run.confirmed and not run.asked and not run.has_edit_files
     assert [e["event"] for e in events] == ["step", "meta", "token", "extra"] and text(events) == "ok"
     assert world.required == 1
-
-
-def test_a_file_is_not_expected_without_a_table_format(world):
-    list(stream(world, "make a list of vendors"))
-    assert world.runs[0][2] is False
 
 
 def test_the_fallback_takes_over(world):
@@ -204,8 +199,8 @@ def test_a_question_waits_and_its_answer_resumes(world):
     assert pending == {"kind": "question", "request": "make a excel of John", "question": "Which John?", "choices": ["Pune", "Delhi"]}
     world.outcomes = [Outcome("done", "ok")]
     list(stream(world, "Pune", pending=pending))
-    run, context, wants_file = world.runs[-1]
-    assert run.request == "make a excel of John" and run.asked and wants_file
+    run, context = world.runs[-1]
+    assert run.request == "make a excel of John" and run.asked and run.answer == "Pune"
     assert "Which John?" in context and "Pune" in context and world.state.pending is None
 
 
@@ -315,7 +310,7 @@ def test_stopping_mid_build_records_nothing(world, monkeypatch):
             reads.append(i)
             yield {"event": "status", "data": {"text": f"Reading {i}"}}
 
-    def loop(run, context, wants_file):
+    def loop(run, context):
         result = yield from tools.run_tool(run, "build_spreadsheet", {"request": "x", "columns": ["A"], "one_row_per": "item"})
         return Outcome("done", result.text)
 
@@ -345,3 +340,56 @@ def test_a_task_that_breaks_can_be_answered_again(world):
     world.outcomes = [Outcome("done", "ok")]
     list(stream(world, "HR", pending=pending, chat_only=True))
     assert world.state.pending is None
+
+
+# ---------- found in review ----------
+
+
+def test_a_phrase_nothing_is_found_for_is_not_blamed_on_the_wording(world):
+    from app.agent.fallback import CANT_WORK_OUT_MESSAGE
+    from app.search.ask import NOT_FOUND_MESSAGE
+
+    world.outcomes, world.fallbacks = [Outcome("failed")], [Outcome("done", CANT_WORK_OUT_MESSAGE)]
+    assert text(list(stream(world, "Seller name"))) == NOT_FOUND_MESSAGE
+    assert text(list(stream(world, "make a excel of John"))) == CANT_WORK_OUT_MESSAGE
+
+
+def test_an_answered_turn_remembers_what_it_resumed(world):
+    pending = {"kind": "question", "request": "make a excel of John", "question": "Which John?", "choices": ["Pune"]}
+    events = list(stream(world, "Pune", pending=pending))
+    assert events_of(events, "task") == [pending]
+    assert not events_of(list(stream(world, "make a excel of John")), "task")
+
+
+def test_a_plan_reached_by_an_answer_remembers_it_too(world, monkeypatch):
+    pending = {"kind": "question", "request": "make a excel of John", "question": "Which John?", "choices": ["Pune"]}
+    world.outcomes = [Outcome("plan", "30 documents", {"tool": "build_spreadsheet", "args": {}})]
+    list(stream(world, "Pune", pending=pending))
+    assert world.state.pending["origin"] == pending
+
+    def run_tool(run, name, args):
+        if False:
+            yield
+        return tools.ToolResult("Made")
+
+    monkeypatch.setattr(runner, "run_tool", run_tool)
+    assert events_of(list(stream(world, "Pune", confirm_task=True)), "task") == [pending]
+
+
+def test_regenerating_hides_files_made_later(world):
+    list(stream(world, before_history_id=9))
+    assert world.runs[0][0].scope.before_id == 9
+
+
+def test_a_report_after_an_answer_says_what_was_answered(world, monkeypatch):
+    seen = {}
+
+    def report_stream(session, payload):
+        seen["question"] = payload.question
+        yield {"event": "token", "data": {"text": "r"}}
+
+    monkeypatch.setattr(runner, "report_stream", report_stream)
+    pending = {"kind": "question", "request": "make a report", "question": "On whom?", "choices": []}
+    world.outcomes = [Outcome("handover", data={"kind": "report", "instruction": "x"})]
+    list(stream(world, "Asha", pending=pending, folders=["hr"]))
+    assert seen["question"] == "make a report\n(Asha)"

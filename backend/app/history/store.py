@@ -30,6 +30,7 @@ def record_query(
     route: str = "",
     file_ids: list[int] | None = None,
     steps: list[dict] | None = None,
+    task: dict | None = None,
 ) -> int:
     """Stores a completed query result and returns the new row's id, which
     the endpoint hands back to the client so a later /export can link to
@@ -51,6 +52,7 @@ def record_query(
         route=route,
         file_ids=file_ids or [],
         steps=steps or None,
+        task=task,
     )
     session.add(record)
     session.commit()

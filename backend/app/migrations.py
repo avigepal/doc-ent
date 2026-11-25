@@ -103,6 +103,7 @@ _STATEMENTS = [
     # The files attached when a message was sent, and the steps the file agent took to answer it.
     "ALTER TABLE query_history ADD COLUMN IF NOT EXISTS file_ids JSONB NOT NULL DEFAULT '[]'::jsonb",
     "ALTER TABLE query_history ADD COLUMN IF NOT EXISTS steps JSONB",
+    "ALTER TABLE query_history ADD COLUMN IF NOT EXISTS task JSONB",
     # What the server remembers about a chat (app/conversation/state.py)
     """
     CREATE TABLE IF NOT EXISTS conversation_state (

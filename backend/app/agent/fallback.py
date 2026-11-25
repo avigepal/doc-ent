@@ -11,9 +11,9 @@ from typing import Iterator
 import httpx
 
 from app.agent.excel import load_documents
-from app.agent.intent import output_format_named
+from app.agent.intent import output_format_named, same_words
 from app.agent.loop import Outcome, begin_step, end_step, finished, task_prompt
-from app.agent.tools import AgentRun, ids_by_path, list_rows, run_tool, wrap_document
+from app.agent.tools import TOOLS, AgentRun, ids_by_path, list_rows, run_tool, wrap_document
 from app.agent.types import COLUMN_KINDS, AgentColumn
 from app.editing.layout import chat_json
 from app.search.query import StreamEvent
@@ -88,7 +88,7 @@ def plan_task(run: AgentRun, context: str) -> TaskPlan | None:
     user = f"{task_prompt(run, context)}\n\nDocuments ({total} in scope):\n{names}\n\nSamples:\n{samples}"
     try:
         data = chat_json(run.llm, PLAN_SYSTEM_PROMPT, user, temperature=0.1)
-    except httpx.ConnectError:
+    except httpx.HTTPError:  # the server, not the request: said as such
         raise
     except Exception:
         logger.warning("planning the request failed", exc_info=True)
@@ -136,14 +136,13 @@ def _call(run: AgentRun, plan: TaskPlan) -> tuple[str, str, dict] | None:
     return f"Starting the {plan.workflow}", "run_workflow", {"kind": plan.workflow, "instruction": run.request}
 
 
-def _same_words(a: str, b: str) -> bool:
-    return re.findall(r"\w+", a.casefold()) == re.findall(r"\w+", b.casefold())
+_FOR_THE_MODEL = re.compile(r"\brefs?\b|" + "|".join(tool["function"]["name"] for tool in TOOLS))
 
 
 def user_message(problem: str) -> str:
     """A tool's problem without the parts meant for the model (tool names, refs)."""
     sentences = re.split(r"(?<=[.!?])\s+", problem.removeprefix("Error: "))
-    kept = [s for s in sentences if "_" not in s and not re.search(r"\brefs?\b", s)]
+    kept = [s for s in sentences if not _FOR_THE_MODEL.search(s)]
     return " ".join([COULD_NOT, *kept])
 
 
@@ -153,7 +152,7 @@ def run_fallback(run: AgentRun, context: str, steps: list[dict] | None = None) -
     yield from begin_step(steps, "Working out what to do")
     plan = plan_task(run, context)
     call = _call(run, plan) if plan and plan.workflow != "answer" else None
-    answer = plan is not None and plan.workflow == "answer" and plan.question and not _same_words(plan.question, run.request)
+    answer = plan is not None and plan.workflow == "answer" and plan.question and not same_words(plan.question, run.request)
     yield end_step(steps, failed=not (call or answer))
     if answer:
         return Outcome("answer", data={"question": plan.question}, steps=steps)

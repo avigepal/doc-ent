@@ -134,6 +134,23 @@ def test_only_this_chats_files_can_be_used_again(session, tmp_path):
             resolve_made(session, scope, bad)
 
 
+def test_a_regenerated_reply_does_not_see_later_files(session, tmp_path):
+    path = tmp_path / "a.xlsx"
+    path.write_bytes(b"x")
+    turn = record_query(session, question="q", result={}, conversation_id="c")
+    export = record_export(session, query_history_id=turn, filename="a", fmt="xlsx", stored_path=path)
+    from app.agent.tools import made_rows
+
+    for before, visible in [(None, True), (turn + 1, True), (turn, False)]:
+        scope = AgentScope(RAW, (), (), None, None, "c", before_id=before)
+        assert bool(made_rows(session, scope)) is visible
+        if visible:
+            assert resolve_made(session, scope, f"g{export}").id == export
+        else:
+            with pytest.raises(BadRef):
+                resolve_made(session, scope, f"g{export}")
+
+
 def test_a_chat_without_an_id_owns_no_files(session, tmp_path):
     path = tmp_path / "a.xlsx"
     path.write_bytes(b"x")

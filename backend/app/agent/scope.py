@@ -41,6 +41,8 @@ class AgentScope:
     author: str | None
     title: str | None
     conversation_id: str
+    # regenerating an earlier reply: files this chat made from that turn on are not visible
+    before_id: int | None = None
 
 
 def resolve_scope(session: Session, payload, state: ChatState, raw_dir: str) -> AgentScope | None:
@@ -49,7 +51,13 @@ def resolve_scope(session: Session, payload, state: ChatState, raw_dir: str) -> 
 
     def scope(folders: Sequence[str] = (), file_ids: Sequence[int] = ()) -> AgentScope:
         return AgentScope(
-            raw_dir, tuple(folders), tuple(file_ids), payload.author, payload.title, payload.conversation_id or ""
+            raw_dir,
+            tuple(folders),
+            tuple(file_ids),
+            payload.author,
+            payload.title,
+            payload.conversation_id or "",
+            getattr(payload, "before_history_id", None),
         )
 
     if payload.file_ids:
@@ -105,6 +113,10 @@ def resolve_docs(session: Session, scope: AgentScope, refs: Sequence[str]) -> li
     return [found[i] for i in ids]
 
 
+def made_before(scope: AgentScope) -> list:
+    return [] if scope.before_id is None else [QueryHistoryRecord.id < scope.before_id]
+
+
 def resolve_made(session: Session, scope: AgentScope, ref: str, made_ids: Sequence[int] = ()) -> ExportHistoryRecord:
     """A file this chat made earlier, or one this run just recorded (`made_ids`)."""
     export_id = _ref_id(_MADE_REF, ref)
@@ -119,6 +131,7 @@ def resolve_made(session: Session, scope: AgentScope, ref: str, made_ids: Sequen
                     ExportHistoryRecord.id == export_id,
                     QueryHistoryRecord.conversation_id == scope.conversation_id,
                     QueryHistoryRecord.conversation_id != "",
+                    *made_before(scope),
                 )
             )
         ).scalar_one_or_none()

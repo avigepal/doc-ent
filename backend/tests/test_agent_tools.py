@@ -65,7 +65,7 @@ def test_every_tool_has_a_schema_and_a_step_line_and_none_takes_a_path():
     names = [t["function"]["name"] for t in TOOLS]
     assert names == [
         "list_files", "search_files", "find_subject", "read_file", "list_tables", "build_spreadsheet", "export_tables",
-        "run_workflow", "ask_user",
+        "run_workflow", "answer_question", "report_not_found", "ask_user",
     ]  # fmt: skip
     assert set(STEP_TEXT) == set(names)
     for tool in TOOLS:
@@ -266,11 +266,30 @@ def test_editing_needs_an_attached_file(run):
     result, _ = call(run, "run_workflow", kind="edit", instruction="fix spelling")
     assert result.failed and "attach" in result.text
     run.has_edit_files = True
-    result, _ = call(run, "run_workflow", kind="edit", instruction="fix spelling")
-    assert result.ends == "handover" and result.data == {"kind": "edit", "instruction": "fix spelling"}
+    run.request = 'replace "a" with "b" ' + "x" * 3000
+    result, _ = call(run, "run_workflow", kind="edit", instruction="swap a and b")
+    # the editors depend on the exact wording, so the user's own words go to them, all of them
+    assert result.ends == "handover" and result.data == {"kind": "edit", "instruction": run.request}
+    run.answer = "only on page 2"
+    result, _ = call(run, "run_workflow", kind="edit", instruction="swap")
+    assert result.data["instruction"] == run.request + "\n(only on page 2)"
 
 
 def test_a_report_is_handed_over(run):
     result, _ = call(run, "run_workflow", kind="report", instruction="")
     assert result.data == {"kind": "report", "instruction": run.request}
     assert call(run, "run_workflow", kind="shell", instruction="x")[0].failed
+
+
+def test_a_question_goes_to_the_grounded_answer(run):
+    run.request = "Seller name"
+    result, _ = call(run, "answer_question", question="What is the seller's name?")
+    assert result.ends == "answer" and result.data == {"question": "What is the seller's name?"}
+    assert call(run, "answer_question", question="")[0].failed
+    run.request = "make a excel of John"
+    assert call(run, "answer_question", question="Make a excel of John!")[0].failed  # never searched as a sentence
+
+
+def test_not_finding_it_is_said_in_codes_words(run):
+    result, _ = call(run, "report_not_found", looked_for="anyone called  Zed")
+    assert result.ends == "not_found" and result.text == "I couldn't find anyone called Zed in these documents."

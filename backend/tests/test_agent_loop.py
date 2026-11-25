@@ -69,10 +69,10 @@ def run(tmp_path, monkeypatch):
 BUILD = ("build_spreadsheet", {"request": "John", "columns": ["Role"], "one_row_per": "item"})
 
 
-def drive(run, model, wants_file=True, context=""):
+def drive(run, model, context=""):
     run.llm = model
     events = []
-    generator = run_loop(run, context, wants_file)
+    generator = run_loop(run, context)
     while True:
         try:
             events.append(next(generator))
@@ -100,9 +100,20 @@ def test_look_build_finish(run):
     assert second[3] == {"role": "tool", "tool_call_id": "c0", "content": second[3]["content"]}
 
 
-def test_words_are_the_answer_when_no_file_was_asked_for(run):
-    outcome, _ = drive(run, Model(say("<think>hm</think>John is a clerk.")), wants_file=False)
-    assert (outcome.kind, outcome.text) == ("done", "John is a clerk.")
+def test_words_are_never_the_answer(run):
+    """They may come from the model's own knowledge: answers are written from the documents."""
+    run.request = "capital of France"
+    model = Model(say("The capital of France is Paris."))
+    outcome, _ = drive(run, model)
+    assert outcome.kind == "failed" and "Paris" not in outcome.text and len(model.prompts) == 2
+    model = Model(say("<think>hm</think>Paris."), use(("answer_question", {"question": "What is the capital of France?"})))
+    outcome, _ = drive(run, model)
+    assert (outcome.kind, outcome.data) == ("answer", {"question": "What is the capital of France?"})
+
+
+def test_not_finding_it_ends_the_task(run):
+    outcome, _ = drive(run, Model(use(("report_not_found", {"looked_for": "Zed"}))))
+    assert (outcome.kind, outcome.text) == ("done", "I couldn't find Zed in these documents.")
 
 
 def test_words_instead_of_a_file_are_pointed_out_once(run):
@@ -119,7 +130,7 @@ def run_again(run):
 
 
 def test_an_empty_answer_fails(run):
-    assert drive(run, Model(say("  ")), wants_file=False)[0].kind == "failed"
+    assert drive(run, Model(say("  ")))[0].kind == "failed"
 
 
 def test_twelve_steps_at_most(run):
@@ -178,11 +189,13 @@ def test_old_results_shrink_when_the_prompt_is_full(run, monkeypatch):
     def big(run_, name, args):
         if False:
             yield
+        if name == "build_spreadsheet":
+            return ToolResult("", "question", {})
         return ToolResult(f"{args['contains']}:" + "x" * 5900)
 
     monkeypatch.setattr(loop, "run_tool", big)
-    model = Model(*[use(("list_files", {"contains": f"n{i}"})) for i in range(5)], say("done"))
-    drive(run, model, wants_file=False)
+    model = Model(*[use(("list_files", {"contains": f"n{i}"})) for i in range(5)], use(BUILD), say("done"))
+    drive(run, model)
     last = model.prompts[-1]
     assert sum(len(m.get("content") or "") for m in last) <= 12_000
     results = [m["content"] for m in last if m["role"] == "tool"]
@@ -204,8 +217,8 @@ def test_a_document_cannot_steer_the_agent_outside_the_scope(run, monkeypatch):
 
     monkeypatch.setattr(tools, "scope_files", scope_files)
     monkeypatch.setattr(tools, "load_documents", load)
-    model = Model(use(("read_file", {"ref": "f12"})), use(("read_file", {"ref": "f99"})), say("It says little."))
-    drive(run, model, wants_file=False)
+    model = Model(use(("read_file", {"ref": "f12"})), use(("read_file", {"ref": "f99"})), use(BUILD), say("ok"))
+    drive(run, model)
     result = model.prompts[1][-1]["content"]
     assert '<document_text ref="f12">' in result
     assert "not one of the documents" in model.prompts[2][-1]["content"]

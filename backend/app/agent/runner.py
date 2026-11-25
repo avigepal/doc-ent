@@ -15,8 +15,8 @@ from typing import Callable, Iterator
 
 from sqlalchemy.orm import Session
 
-from app.agent.fallback import run_fallback, user_message
-from app.agent.intent import is_question, is_work_request, output_format_named
+from app.agent.fallback import CANT_WORK_OUT_MESSAGE, run_fallback, user_message
+from app.agent.intent import is_question, is_work_request
 from app.agent.loop import Outcome, begin_step, end_step, finished, run_loop
 from app.agent.scope import AgentScope, resolve_scope, scope_from_answer, scope_question
 from app.agent.tools import AgentRun, run_tool
@@ -27,6 +27,7 @@ from app.conversation.state import ChatState, load_state, save_state
 from app.history.store import record_export
 from app.models import ExportHistoryRecord
 from app.routing.router import ROUTE_LABELS
+from app.search.ask import NOT_FOUND_MESSAGE
 from app.search.catalog import is_catalog_question
 from app.search.query import StreamEvent
 from app.search.report_runner import report_limits, report_stream
@@ -153,16 +154,20 @@ def agent_stream(
     chat = payload.conversation_id or ""
     state = load_state(session, chat)
     plan = _waiting_plan(state, question) if payload.confirm_task else None
-    request, asked, answered = question, False, ""
-    if pending is not None:
-        request, asked = pending["request"], True
+    request, asked, answer, answered = question, False, "", ""
+    origin = None  # the question this turn answers, kept with it so it can be regenerated
+    if plan is not None:
+        request, origin = plan["request"], plan.get("origin")
+    elif pending is not None:
+        request, asked, origin = pending["request"], True, pending
         if pending["kind"] == "scope":
             state.scope = scope_from_answer(question)
             save_state(session, chat, scope=state.scope)
         else:
+            answer = question
             answered = f"You asked: {pending['question']}\nThe user answered: {question}"
-    elif plan is not None:
-        request = plan["request"]
+    if origin is not None:
+        yield {"event": "task", "data": origin}
 
     scope = resolve_scope(session, payload, state, _raw_dir)
     if scope is None:
@@ -186,6 +191,7 @@ def agent_stream(
         out_root=Path(settings.data_dir) / "outputs",
         publish=_publisher(session),
         asked=asked,
+        answer=answer,
     )
     if plan is not None:
         outcome = yield from _build_plan(run, plan)
@@ -196,9 +202,12 @@ def agent_stream(
             answered,
         ]
         context = "\n\n".join(p for p in parts if p)
-        outcome = yield from run_loop(run, context, output_format_named(request) in TABLE_FORMATS)
+        outcome = yield from run_loop(run, context)
         if outcome.kind == "failed":
             outcome = yield from run_fallback(run, context, outcome.steps)
+            if outcome.text == CANT_WORK_OUT_MESSAGE and not is_work_request(request):
+                # a phrase that matched nothing, not a request put badly
+                outcome = Outcome("done", NOT_FOUND_MESSAGE, steps=outcome.steps)
 
     # only now: a task that broke or was stopped can be answered or confirmed again
     if state.pending is not None:
@@ -206,7 +215,7 @@ def agent_stream(
     if run.files and run.last_task:
         last = run.files[-1]
         save_state(session, chat, last_task={**run.last_task, "id": last["id"], "name": last["name"]})
-    yield from _finish(session, payload, run, outcome, question, search_answer, edit_ids)
+    yield from _finish(session, payload, run, outcome, question, search_answer, edit_ids, origin)
 
 
 def _waiting_plan(state: ChatState, question: str) -> dict | None:
@@ -235,6 +244,7 @@ def _finish(
     question: str,
     search_answer: Callable[[str, AgentScope], Iterator[StreamEvent]] | None,
     edit_ids: list[int],
+    origin: dict | None,
 ) -> Iterator[StreamEvent]:
     chat = payload.conversation_id or ""
     data = outcome.data or {}
@@ -243,7 +253,8 @@ def _finish(
         yield _route("task_question", question)
         yield from _reply("\n\n".join([*run.notes, outcome.text]), data)
     elif outcome.kind == "plan":
-        save_state(session, chat, pending={"kind": "plan", "turn": question, "request": run.request, **data})
+        waiting = {"kind": "plan", "turn": question, "request": run.request, **data}
+        save_state(session, chat, pending={**waiting, "origin": origin} if origin else waiting)
         yield _route("task_plan", question)
         yield from _reply("\n\n".join([*run.notes, outcome.text]))
     elif outcome.kind == "handover" and data["kind"] == "edit":
@@ -271,7 +282,7 @@ def _finish(
 def _report_payload(payload, run: AgentRun) -> SimpleNamespace:
     """The request as the report engine takes it, over the agent's scope."""
     return SimpleNamespace(
-        question=run.request,
+        question=run.full_request,
         folders=list(run.scope.folders),
         author=run.scope.author,
         title=run.scope.title,
