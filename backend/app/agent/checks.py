@@ -14,6 +14,7 @@ import re
 import zipfile
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path
 
@@ -28,9 +29,12 @@ MIN_WORD_OVERLAP = 0.5
 # ---------- numbers ----------
 
 _SCALES = {
-    "thousand": 1e3, "k": 1e3, "lakh": 1e5, "lakhs": 1e5, "lac": 1e5, "lacs": 1e5, "million": 1e6, "mn": 1e6, "m": 1e6,
-    "crore": 1e7, "crores": 1e7, "cr": 1e7, "billion": 1e9, "bn": 1e9, "b": 1e9, "trillion": 1e12,
+    "thousand": 10**3, "k": 10**3, "lakh": 10**5, "lakhs": 10**5, "lac": 10**5, "lacs": 10**5, "million": 10**6,
+    "mn": 10**6, "m": 10**6, "crore": 10**7, "crores": 10**7, "cr": 10**7, "billion": 10**9, "bn": 10**9, "b": 10**9,
+    "trillion": 10**12,
 }  # fmt: skip
+# one letter can also be a unit ("5 m" is five metres): then both readings are possible
+_AMBIGUOUS_SCALES = ("k", "m", "b")
 _NUMBER_TOKEN = re.compile(
     r"(?P<open>\()?\s*(?P<sign>[-−–])?\s*(?:[$€£₹¥]|rs\.?|usd|inr|eur)?\s*(?P<sign2>[-−])?"
     r"(?P<digits>\d{1,3}(?:[  ]\d{3})+(?:[.,]\d+)?(?!\d)|\d[\d.,']*)"
@@ -38,19 +42,23 @@ _NUMBER_TOKEN = re.compile(
     rf"(?:\s*(?P<scale>{'|'.join(sorted(_SCALES, key=len, reverse=True))})\b)?",
     re.IGNORECASE,
 )
-_NUMBER_WORDS = {
-    w: float(i)
-    for i, w in enumerate(
-        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
-        "seventeen eighteen nineteen twenty".split()
-    )
-}
+_UNITS = (
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+    "seventeen eighteen nineteen"
+).split()
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+_ORDINALS = "first second third fourth fifth sixth seventh eighth ninth tenth".split()
+_NUMBER_WORDS = {w: Decimal(i) for i, w in enumerate(_UNITS)}
+_NUMBER_WORDS.update({w: Decimal(20 + 10 * i) for i, w in enumerate(_TENS)})
+_NUMBER_WORDS.update({w: Decimal(i) for i, w in enumerate(_ORDINALS, start=1)})
+_NUMBER_WORDS["hundred"] = Decimal(100)
+_COMPOUND = re.compile(rf"\b({'|'.join(_TENS)})[\s-]+({'|'.join(_UNITS[1:10])})\b")
 _NUMERIC_VALUE = re.compile(
     r"^\(?\s*[-−+]?\s*(?:[$€£₹¥]|rs\.?|usd|inr|eur)?\s*[-−]?\d[\d.,'  ]*\s*%?\s*\)?$", re.IGNORECASE
 )
 
 
-def _digit_readings(digits: str) -> set[float]:
+def _digit_readings(digits: str) -> set[Decimal]:
     """Every number these digits can stand for: "1.200" is 1.2 and 1200; "1,20,000" only 120000."""
     text = re.sub(r"[  ']", "", digits).rstrip(".,")
     if not text:
@@ -79,40 +87,74 @@ def _digit_readings(digits: str) -> set[float]:
     readings = set()
     for candidate in candidates:
         try:
-            readings.add(float(candidate))
-        except ValueError:
+            readings.add(Decimal(candidate))
+        except InvalidOperation:
             continue
     return readings
 
 
-def _number_readings(text: str) -> set[float]:
-    found: set[float] = set()
-    for match in _NUMBER_TOKEN.finditer(" ".join(text.split())):  # (also keeps the pattern's spaces short)
-        # "3 200" is 3200, or two numbers beside each other
-        readings = _digit_readings(match["digits"]).union(*(_digit_readings(g) for g in match["digits"].split()))
-        for number in readings:
-            values = {number}
-            if match["percent"]:
-                values.add(number / 100)
-            if match["scale"]:
-                values.add(number * _SCALES[match["scale"].lower()])
-            found |= values
-            if match["open"] or match["sign"] or match["sign2"]:
-                found |= {-v for v in values}
-    return found
+def _scaled(match: re.Match, numbers: set[Decimal], keep_plain: bool) -> set[Decimal]:
+    """With its percent sign and its "million" applied. `keep_plain`: the bare number counts as well."""
+    values = set(numbers)
+    if match["scale"]:
+        scale = match["scale"].lower()
+        scaled = {n * _SCALES[scale] for n in numbers}
+        values = values | scaled if keep_plain or scale in _AMBIGUOUS_SCALES else scaled
+    if match["percent"]:
+        values = values | {n / 100 for n in numbers}
+    return values
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())  # (also keeps the pattern's runs of spaces short)
 
 
 @lru_cache(maxsize=256)
-def _source_numbers(source: str) -> frozenset[float]:
-    words = {_NUMBER_WORDS[w] for w in re.findall(r"[a-z]+", source.lower()) if w in _NUMBER_WORDS}
-    return frozenset(_number_readings(source) | words)
+def _source_numbers(source: str) -> frozenset[Decimal]:
+    found: set[Decimal] = set()
+    for match in _NUMBER_TOKEN.finditer(_one_line(source)):
+        # "3 200" is 3200, or two numbers beside each other
+        numbers = _digit_readings(match["digits"]).union(*(_digit_readings(g) for g in match["digits"].split()))
+        values = _scaled(match, numbers, keep_plain=True)
+        found |= values
+        if match["open"] or match["sign"] or match["sign2"]:
+            found |= {-v for v in values}
+    lower = source.lower()
+    found |= {_NUMBER_WORDS[w] for w in re.findall(r"[a-z]+", lower) if w in _NUMBER_WORDS}
+    found |= {_NUMBER_WORDS[tens] + _NUMBER_WORDS[unit] for tens, unit in _COMPOUND.findall(lower)}
+    return frozenset(found)
 
 
-def _number_found(value: str, source: str) -> bool:
-    text = value.strip()
-    negative = bool(re.match(r"^\(|^\W*[-−]", text))
-    readings = {r for r in _number_readings(text) if not negative or r < 0} or _number_readings(text)
-    return any(math.isclose(r, s, rel_tol=1e-9, abs_tol=1e-9) for r in readings for s in _source_numbers(source))
+def _token_readings(match: re.Match, digits: str) -> set[Decimal]:
+    """What one number in a value stands for, with its sign."""
+    values = _scaled(match, _digit_readings(digits), keep_plain=False)
+    if match["open"] or match["sign2"] or (match["sign"] and match.start() == 0):
+        return {-v for v in values}
+    if match["sign"]:  # a dash inside the value: a range ("5-10") or a minus
+        return values | {-v for v in values}
+    return values
+
+
+def _numbers_found(value: str, source: str) -> bool:
+    """Every number in the value is in the source."""
+    known = _source_numbers(source)
+    for match in _NUMBER_TOKEN.finditer(_one_line(value)):
+        groups = match["digits"].split()
+        whole = bool(_token_readings(match, match["digits"]) & known)
+        apart = len(groups) > 1 and all(_digit_readings(g) & known for g in groups)
+        if not whole and not apart:
+            return False
+    return True
+
+
+def single_number(text: str) -> Decimal | None:
+    """The number a cell holds ("Rs. 1200", "(500)", "2 lakh"); None when there is none, several, or more
+    than one way to read it."""
+    matches = list(_NUMBER_TOKEN.finditer(_one_line(text or "")))
+    if len(matches) != 1:
+        return None
+    readings = _token_readings(matches[0], matches[0]["digits"])
+    return next(iter(readings)) if len(readings) == 1 else None
 
 
 # ---------- dates ----------
@@ -127,12 +169,11 @@ _MONTHS = {
 }  # fmt: skip
 _MONTH = "|".join(sorted(_MONTHS, key=len, reverse=True))
 _ISO = re.compile(r"(?<!\d)(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)")
-_NUMERIC_DATE = re.compile(r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?!\d)")
-_DAY_MONTH = re.compile(rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)?[\s.-]*(?:of\s+)?({_MONTH})\b[\s.,-]*(\d{{4}}|\d{{2}})(?!\d)", re.I)
+_NUMERIC_DATE = re.compile(r"(?<!\d)(\d{1,2}) ?[-/.] ?(\d{1,2}) ?[-/.] ?(\d{4}|\d{2})(?!\d)")
+_DAY_MONTH = re.compile(rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)?[\s.-]*(?:of\s+)?({_MONTH})\b[\s.,'’-]*(\d{{4}}|\d{{2}})(?!\d)", re.I)
 _MONTH_DAY = re.compile(rf"\b({_MONTH})\b[\s.]*(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})(?!\d)", re.I)
-_MONTH_YEAR = re.compile(rf"\b({_MONTH})\b[\s.,'-]*(\d{{4}})(?!\d)", re.I)
-_YEAR_MONTH = re.compile(r"(?<!\d)(\d{4})-(\d{2})(?![\d-])")
-_YEAR = re.compile(r"(?<!\d)(\d{4})(?!\d)")
+_MONTH_YEAR = re.compile(rf"\b({_MONTH})\b[\s.,'’-]*(\d{{4}})(?!\d)", re.I)
+_YEAR_MONTH = re.compile(r"(?<!\d)(\d{4})-(0[1-9]|1[0-2])(?![\d-])")
 
 
 def _year(text: str) -> int:
@@ -140,41 +181,60 @@ def _year(text: str) -> int:
     return number if len(text) == 4 else (2000 + number if number < 70 else 1900 + number)
 
 
-def _iso(year: int, month: int, day: int) -> str | None:
+def _iso(year: int, month: int, day: int) -> set[str]:
     try:
-        return date(year, month, day).isoformat()
+        return {date(year, month, day).isoformat()}
     except ValueError:
-        return None
+        return set()
+
+
+def _both_orders(a: str, b: str, y: str) -> set[str]:
+    return _iso(_year(y), int(b), int(a)) | _iso(_year(y), int(a), int(b))
+
+
+# (pattern, what a match can mean): full dates first, so a month or a year inside one is not read again
+_DATE_READERS = (
+    (_ISO, lambda y, m, d: _iso(int(y), int(m), int(d))),
+    (_NUMERIC_DATE, _both_orders),
+    (_DAY_MONTH, lambda d, name, y: _iso(_year(y), _MONTHS[name.lower()], int(d))),
+    (_MONTH_DAY, lambda name, d, y: _iso(int(y), _MONTHS[name.lower()], int(d))),
+    (_MONTH_YEAR, lambda name, y: {f"{y}-{_MONTHS[name.lower()]:02d}"}),
+    (_YEAR_MONTH, lambda y, m: {f"{y}-{m}"}),
+)
+
+
+def _date_expressions(text: str) -> tuple[list[set[str]], str]:
+    """(what each date in the text can mean, the text without them)."""
+    expressions: list[set[str]] = []
+    rest = _one_line(text)
+    for pattern, read in _DATE_READERS:
+
+        def take(match: re.Match, read=read) -> str:
+            meanings = read(*match.groups())
+            if not meanings:
+                return match.group()
+            expressions.append(meanings)
+            return " "
+
+        rest = pattern.sub(take, rest)
+    return expressions, rest
 
 
 @lru_cache(maxsize=256)
-def _dates(text: str) -> frozenset[str]:
-    """Every date in the text: full ("2024-05-03", both orders of 03/05/2024), month ("2024-05"), year."""
-    full: set[str | None] = set()
-    for y, m, d in _ISO.findall(text):
-        full.add(_iso(int(y), int(m), int(d)))
-    for a, b, y in _NUMERIC_DATE.findall(text):
-        full |= {_iso(_year(y), int(b), int(a)), _iso(_year(y), int(a), int(b))}
-    for d, name, y in _DAY_MONTH.findall(text):
-        full.add(_iso(_year(y), _MONTHS[name.lower()], int(d)))
-    for name, d, y in _MONTH_DAY.findall(text):
-        full.add(_iso(int(y), _MONTHS[name.lower()], int(d)))
-    dates = {d for d in full if d}
-    months = {d[:7] for d in dates} | {f"{y}-{m}" for y, m in _YEAR_MONTH.findall(text)}
-    months |= {f"{y}-{_MONTHS[name.lower()]:02d}" for name, y in _MONTH_YEAR.findall(text)}
-    years = {m[:4] for m in months} | set(_YEAR.findall(text))
-    return frozenset(dates | months | years)
+def _source_dates(source: str) -> frozenset[str]:
+    """Every date in the source: full, and the month of each ("2024-05")."""
+    expressions, _ = _date_expressions(source)
+    dates = set().union(*expressions) if expressions else set()
+    return frozenset(dates | {d[:7] for d in dates})
 
 
-def _date_found(value: str, source: str) -> bool:
-    text = value.strip()[:40]
-    in_source = _dates(source)
-    if re.fullmatch(r"\d{4}(?:-\d{2}){0,2}", text):
-        return text in in_source
-    precise = [d for d in _dates(text) if len(d) == 10] or [d for d in _dates(text) if len(d) == 7]
-    if precise:
-        return any(d in in_source for d in precise)
-    return text.casefold() in source.casefold()
+def _facts_found(value: str, source: str) -> bool:
+    """Every date and every number in the value is in the source."""
+    expressions, rest = _date_expressions(value)
+    known = _source_dates(source)
+    if not all(meanings & known for meanings in expressions):
+        return False
+    return _numbers_found(re.sub(r"\b00:00(?::00)?\b", " ", rest), source)
 
 
 # ---------- ids, addresses, phones, text ----------
@@ -189,21 +249,29 @@ def _id_found(value: str, source: str) -> bool:
 
 
 def _email_found(value: str, source: str) -> bool:
-    return bool(re.search(rf"(?<![\w.+-]){re.escape(value.strip().casefold())}(?![\w-])", source.casefold()))
+    return bool(re.search(rf"(?<![\w.+-]){re.escape(value.strip().casefold())}(?![\w-]|\.\w)", source.casefold()))
 
 
-_PHONE = re.compile(r"\+?\(?\+?\d[\d\s().\- /]{5,}\d")
+_PHONE_SEPARATOR = r"[ \t ().\-]{0,3}"  # never a line break or a slash: the next thing starts there
+_PHONE_VALUE = re.compile(r"\+?[\d(][\d \t ().\-]{5,}\d")
 
 
-def _phone_digits(text: str) -> str:
-    return re.sub(r"\D", "", text)[-10:]
+def _one_phone_found(text: str, source: str) -> bool:
+    digits = re.sub(r"\D", "", text)
+    country, body = digits[:-10].lstrip("0"), digits[-10:]
+    pattern = rf"(?<!\d)(?:(\+?\d{{1,3}}){_PHONE_SEPARATOR})?{_PHONE_SEPARATOR.join(body)}(?!\d)"
+    for match in re.finditer(pattern, source):
+        written = match.group(1) or ""
+        # another country's number, when both say which country
+        if country and written.startswith("+") and written[1:] != country:
+            continue
+        return True
+    return False
 
 
 def _phone_found(value: str, source: str) -> bool:
-    wanted = _phone_digits(value)
-    return bool(wanted) and any(
-        _phone_digits(m.group()) == wanted for m in _PHONE.finditer(source)
-    )
+    numbers = _PHONE_VALUE.findall(value)
+    return bool(numbers) and all(_one_phone_found(n, source) for n in numbers)
 
 
 def _words(text: str) -> list[str]:
@@ -216,48 +284,56 @@ def _source_words(source: str) -> frozenset[str]:
 
 
 def word_overlap(value: str, source: str) -> float:
-    """The share of the value's words that are in the source."""
-    words = _words(value)
+    """The share of the value's words that are in the source. Words with digits are left out: numbers and
+    dates are checked exactly."""
+    words = [w for w in _words(value) if not any(c.isdigit() for c in w)]
     if not words:
         return 1.0
     known = _source_words(source)
     return sum(1 for w in words if w in known) / len(words)
 
 
-_FINDERS = {"number": _number_found, "date": _date_found, "id": _id_found, "email": _email_found, "phone": _phone_found}
+def _words_found(value: str, source: str) -> bool:
+    _, rest = _date_expressions(value)  # "3 May 2024" may be written 03/05/2024
+    return word_overlap(rest, source) >= MIN_WORD_OVERLAP
+
+
+_FINDERS = {"number": _facts_found, "date": _facts_found, "id": _id_found, "email": _email_found, "phone": _phone_found}
 
 
 def value_in_source(value: str, kind: str, source: str) -> bool:
     finder = _FINDERS.get(kind)
-    if finder is None:
-        return word_overlap(value, source) >= MIN_WORD_OVERLAP
-    return finder(value, source)
+    if finder is not None:
+        return finder(value, source)
+    return _facts_found(value, source) and _words_found(value, source)
 
 
 _EMAIL_VALUE = re.compile(r"^[\w.+-]+@[\w-]+(?:\.[\w-]+)+$")
+_PHONE_WITH_COUNTRY = re.compile(r"^\+\d[\d  ().\-]{8,}$")
 _DATE_VALUE = re.compile(r"^\d{4}-\d{2}(?:-\d{2})?(?:[T ].*)?$")
 
 
 def infer_kind(value: str, kind: str) -> str:
-    """How this value is checked: the column's kind, unless the value is plainly something else
-    ("5 years" in a number column is text; an email address in a text column is an email)."""
+    """How this value is checked: the column's kind, unless the value is plainly something else (an email
+    address in a text column). "mixed" is text with numbers or dates in it ("5 years"): those must be in the
+    source exactly, the words mostly."""
     text = value.strip()
     digits = sum(c.isdigit() for c in text)
     if kind == "calculated":
         return kind
     if _EMAIL_VALUE.match(text):
         return "email"
-    if kind == "phone":
-        return "phone" if digits >= 7 else "text"
-    if kind == "id":
-        return "id" if digits else "text"
+    if _PHONE_WITH_COUNTRY.match(text) or (kind == "phone" and digits >= 7):
+        return "phone"
+    if kind == "id" and digits:
+        return "id"
     if _DATE_VALUE.match(text) or (kind == "date" and digits):
         return "date"
     if _NUMERIC_VALUE.match(text):
         return "number"
     if kind == "text" and digits >= 2 and len(text) >= 4 and re.fullmatch(r"[\w./#-]+", text) and re.search(r"[^\W\d_]", text):
         return "id"
-    return "text"
+    return "mixed" if digits else "text"
 
 
 # ---------- rows ----------
@@ -281,7 +357,8 @@ def find_issues(rows: list[dict], columns: list[AgentColumn], sources: list[str]
                 continue
             kind = infer_kind(value, column.kind)
             if not value_in_source(value, kind, source):
-                issues.append(CellIssue(index, column.name, value, kind != "text"))
+                reworded = kind in ("text", "mixed") and _facts_found(value, source)
+                issues.append(CellIssue(index, column.name, value, not reworded))
     return issues
 
 
@@ -291,6 +368,8 @@ def find_issues(rows: list[dict], columns: list[AgentColumn], sources: list[str]
 def _same_cell(expected, found) -> bool:
     if expected in ("", None):
         return found in ("", None)
+    if isinstance(expected, float) and isinstance(found, (int, float)):
+        return math.isclose(expected, found, rel_tol=1e-12)  # Excel keeps 17 digits of a number, openpyxl writes 16
     return expected == found
 
 

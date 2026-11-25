@@ -15,7 +15,7 @@ import logging
 import re
 import shutil
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time
 from pathlib import Path
@@ -26,7 +26,15 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.agent.checks import CellIssue, check_csv, check_workbook, find_issues, infer_kind, value_in_source
+from app.agent.checks import (
+    CellIssue,
+    check_csv,
+    check_workbook,
+    find_issues,
+    infer_kind,
+    single_number,
+    value_in_source,
+)
 from app.agent.scope import AgentScope, resolve_docs, resolve_made, scope_conditions
 from app.agent.types import COLUMN_KINDS, AgentColumn, Built, NeedsPlan, ToolProblem
 from app.config import settings
@@ -65,6 +73,7 @@ logger = logging.getLogger(__name__)
 FORMATS = ("xlsx", "csv")
 MAX_REREADS = 40
 MAX_NAMED = 10
+MAX_CELL_CHARS = 32_767  # Excel's limit
 
 NO_COLUMNS = "Choose the columns first. Read a file or search to see what is there."
 REREAD_SYSTEM_PROMPT = (
@@ -114,16 +123,23 @@ def subject_hits(session: Session, scope: AgentScope, subject: Subject, file_ids
 class Picked:
     documents: list[ReportDocument]
     in_scope: int
+    found: int  # documents that match; more than are read when a subject is in very many
     passages_only: bool = False
     unread: list[str] = field(default_factory=list)  # documents with no text to read
 
 
-def _picked(documents: list[ReportDocument], wanted: Sequence[int], paths: dict[int, str], passages_only=False) -> Picked:
+def _picked(
+    documents: list[ReportDocument],
+    wanted: Sequence[int],
+    paths: dict[int, str],
+    found: int | None = None,
+    passages_only: bool = False,
+) -> Picked:
     if not documents:
         raise ToolProblem("There are no readable documents in scope (they may still be processing).")
     loaded = {d.file_id for d in documents}
     unread = [] if passages_only else [_file_name(paths[i]) for i in wanted if i not in loaded]
-    return Picked(documents, len(paths), passages_only, unread)
+    return Picked(documents, len(paths), found if found is not None else len(wanted), passages_only, unread)
 
 
 def pick_documents(
@@ -140,7 +156,8 @@ def pick_documents(
     if subject and subject.strip():
         wanted = Subject(subject.strip(), tuple(a for a in aliases if a.strip()))
         hits = subject_hits(session, scope, wanted, list(paths))
-        chosen = rank_files(hits)[: settings.report_subject_max_files]
+        ranked = rank_files(hits)
+        chosen = ranked[: settings.report_subject_max_files]
         if not chosen:
             raise ToolProblem(
                 f"No document mentions {subject}. Try another spelling, look with search_files, or ask the user."
@@ -148,8 +165,9 @@ def pick_documents(
         if len(chosen) <= limits.max_files:
             documents = load_documents(session, scope, chosen)
             if sum(d.chars for d in documents) <= limits.max_chars:
-                return _picked(documents, chosen, paths)
-        return _picked(load_subject_documents(session, [wanted], hits.paths, chosen), chosen, paths, passages_only=True)
+                return _picked(documents, chosen, paths, len(ranked))
+        passages = load_subject_documents(session, [wanted], hits.paths, chosen)
+        return _picked(passages, chosen, paths, len(ranked), passages_only=True)
 
     if len(paths) > limits.max_files:
         raise ToolProblem(
@@ -197,16 +215,8 @@ def _formula(column: AgentColumn, columns: Sequence[AgentColumn]) -> tuple[list[
     return None
 
 
-def _to_number(value) -> float | None:
-    cleaned = re.sub(r"[^\d.\-]", "", str(value or "").replace("−", "-"))
-    try:
-        return float(cleaned)
-    except ValueError:
-        return None
-
-
 def _calculate(values: dict, names: list[str], operator: str) -> str:
-    numbers = [_to_number(values.get(n)) for n in names]
+    numbers = [single_number(str(values.get(n) or "")) for n in names]
     if any(n is None for n in numbers):
         return ""
     result, *rest = numbers
@@ -222,7 +232,7 @@ def _calculate(values: dict, names: list[str], operator: str) -> str:
         else:
             result /= number
     result = round(result, 6)
-    return str(int(result)) if result.is_integer() else str(result)
+    return str(int(result)) if result == int(result) else f"{result.normalize():f}"
 
 
 # ---------- checking the rows ----------
@@ -313,10 +323,12 @@ def _check_rows(
         executor = ThreadPoolExecutor(max_workers=max(1, min(parallel, len(wrong))))
         try:
             futures = {
-                i: executor.submit(_reread, llm, rows[i], wrong[i], results) for i in list(wrong)[:MAX_REREADS]
+                executor.submit(_reread, llm, rows[i], wrong[i], results): i for i in list(wrong)[:MAX_REREADS]
             }
-            for index, future in futures.items():
-                replies[index] = future.result()
+            for done, future in enumerate(as_completed(futures), start=1):
+                replies[futures[future]] = future.result()
+                # (also where a stopped run ends: the reads still waiting are then cancelled)
+                yield _status(f"Checking values again… {done} of {len(futures)} rows done")
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
 
@@ -353,6 +365,25 @@ def _clean_table(table: Table) -> Table:
     )
 
 
+def _cut_note(cut: int) -> str:
+    return f"{_plural(cut, 'cell')} had more text than Excel can hold and stops at {MAX_CELL_CHARS:,} characters."
+
+
+def _fit_cells(tables: list[Table], fmt: str) -> tuple[list[Table], int]:
+    """The tables with no cell longer than Excel can hold, and how many cells were cut."""
+    if fmt != "xlsx":
+        return tables, 0
+    cut = sum(len(c) > MAX_CELL_CHARS for t in tables for row in [t.headers, *t.rows] for c in row)
+    if not cut:
+        return tables, 0
+
+    def fit(row: list[str]) -> list[str]:
+        return [c[:MAX_CELL_CHARS] for c in row]
+
+    fitted = [Table(fit(t.headers), [fit(r) for r in t.rows], t.title, text_columns=t.text_columns) for t in tables]
+    return fitted, cut
+
+
 def _write(tables: list[Table], out_dir: Path, stem: str, fmt: str) -> Path:
     """Writes and reopens the file; one that does not hold exactly these tables is removed."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -376,12 +407,20 @@ def _check_format(fmt: str) -> None:
 # ---------- building ----------
 
 
+def _left_out(picked: Picked, subject: str | None) -> str:
+    """A sentence for when a subject is in more documents than one file reads; "" otherwise."""
+    limit = settings.report_subject_max_files
+    if not subject or picked.found <= limit:
+        return ""
+    return f"Only the best {limit} of the {picked.found} documents that mention {subject} are read."
+
+
 def _plan_text(picked: Picked, subject: str | None, limits: ReportLimits, columns: list[AgentColumn]) -> str:
     seconds = estimate_seconds(picked.documents, limits, settings.report_seconds_per_call)
     which = f" that mention **{subject}**" if subject else ""
     return (
         f"This reads **{len(picked.documents)} documents**{which} for: {', '.join(c.name for c in columns)}. It will "
-        f"take {describe_duration(seconds)}.\n\nPress **Build it** to start, or choose a smaller folder under Scope."
+        f"take {describe_duration(seconds)}. {_left_out(picked, subject)}".rstrip() + "\n\nPress **Build it** to start, or choose a smaller folder under Scope."
     )
 
 
@@ -410,7 +449,7 @@ def build_spreadsheet(
     picked = pick_documents(session, scope, refs, subject, limits, aliases)
     documents = picked.documents
     if subject:
-        yield _status(f"Found {subject} in {len(documents)} of {_plural(picked.in_scope, 'document')}")
+        yield _status(f"Found {subject} in {picked.found} of {_plural(picked.in_scope, 'document')}")
     if len(documents) > settings.report_confirm_above and not confirmed:
         args = {
             "request": request,
@@ -459,6 +498,7 @@ def build_spreadsheet(
         )
     )
     yield _status("Writing the file…")
+    [table], cut = _fit_cells([table], fmt)
     path = _write([table], out_dir, safe_stem(plan.sheet) or "spreadsheet", fmt)
 
     source = _plural(len(documents), "document")
@@ -477,6 +517,10 @@ def build_spreadsheet(
         notes.append(f"Left empty, because the document doesn't have this value: {_named(checked.emptied)}.")
     if checked.doubtful:
         notes.append(f"Worded differently from the document, so worth a look: {_named(checked.doubtful)}.")
+    if left_out := _left_out(picked, subject):
+        notes.append(left_out)
+    if cut:
+        notes.append(_cut_note(cut))
     if picked.passages_only:
         notes.append(f"Only the passages around {subject} were read, because the documents are too long to read in full.")
     if truncated:
@@ -535,9 +579,20 @@ def _workbook_tables(path: Path) -> list[Table]:
     return tables
 
 
+def _delimiter(text: str) -> str:
+    """What separates the columns: the mark in the header line (outside quotes) that occurs most; a comma
+    when in doubt."""
+    header = re.sub(r'"[^"]*"', "", next((line for line in text.splitlines() if line.strip()), ""))
+    return max((",", ";", "\t", "|"), key=header.count)
+
+
 def _csv_tables(path: Path) -> list[Table]:
-    text = path.read_text(encoding="utf-8-sig", errors="replace")
-    delimiter = "\t" if path.suffix.lower() == ".tsv" else ","
+    data = path.read_bytes()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("cp1252", errors="replace")  # what Excel on Windows saves as plain CSV
+    delimiter = "\t" if path.suffix.lower() == ".tsv" else _delimiter(text)
     rows = [r for r in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter) if any(c.strip() for c in r)]
     if not rows:
         return []
@@ -599,13 +654,14 @@ def export_tables_of(
     tables, text = _read_tables(path, record)
     if not tables:
         raise ToolProblem(f"{path.name} has no tables. Build one from its text with build_spreadsheet instead.")
-    tables = [_clean_table(t) for t in tables]
+    tables, cut = _fit_cells([_clean_table(t) for t in tables], fmt)
     stem = safe_stem(path.stem) or "tables"
     written = _write(tables, out_dir, f"{stem}-tables" if record is not None else stem, fmt)
     rows = sum(len(t.rows) for t in tables)
     note = (
         f"I exported {_plural(len(tables), 'table')} ({_plural(rows, 'row')}) from **{path.name}** to "
-        f"**{written.name}**. Checked: the same tables, rows and cells as the source."
+        f"**{written.name}**. "
+        + (_cut_note(cut) + " The rest is the same as the source." if cut else "Checked: the same tables, rows and cells as the source.")
     )
     if text and looks_garbled(text):
         note += " Parts of this file could not be read clearly, so compare it with the original."

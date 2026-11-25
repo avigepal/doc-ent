@@ -68,9 +68,9 @@ def test_not_found(value, kind, source):
         ("2024-05-03", "text", "date"),
         ("INV-0012", "text", "id"),
         ("Senior clerk", "number", "text"),
-        ("5 years", "number", "text"),
+        ("5 years", "number", "mixed"),
         ("not given", "date", "text"),
-        ("Q4", "text", "text"),
+        ("Q4", "text", "mixed"),
         ("12", "calculated", "calculated"),
     ],
 )
@@ -139,3 +139,85 @@ def test_long_runs_of_spaces_do_not_slow_the_check_down():
     started = time.monotonic()
     assert not value_in_source("5", "number", "(" + " " * 20_000 + "x")
     assert time.monotonic() - started < 2
+
+
+# ---------- values with units, several numbers, or words around them ----------
+
+
+@pytest.mark.parametrize(
+    "value,kind,source",
+    [
+        ("500 USD", "number", "600 USD"),
+        ("1.3 million", "number", "1.2 million"),
+        ("5 lakh", "number", "6 lakh"),
+        ("12,50,000/-", "number", "10,50,000/-"),
+        ("45 days", "number", "30 days"),
+        ("4 May 2024", "text", "3 May 2024"),
+        ("04/05/2024", "text", "03/05/2024"),
+        ("98765 43211", "number", "98765 43210"),
+        ("1234 5678 9999", "text", "1234 5678 9012"),
+        ("9876543211", "number", "9876543210"),
+        ("12345678901234567", "number", "12345678901234568"),
+        ("2024-05-03 to 2024-09-10", "date", "from 3 May 2024 to 10 June 2024"),
+        ("1,20,000 - 1,60,000", "number", "1,20,000 - 1,50,000"),
+        ("paid 900 on time", "text", "paid 600 on time"),
+        ("a@x.com", "email", "write to a@x.com.au"),
+        ("+449876543210", "phone", "+91 98765 43210"),
+        ("9876543210, 9876543299", "phone", "9876543210"),
+    ],
+)
+def test_a_wrong_number_or_date_is_never_taken_as_text(value, kind, source):
+    [issue] = find_issues([{"A": value}], [AgentColumn("A", kind)], [source])
+    assert issue.exact
+
+
+@pytest.mark.parametrize(
+    "value,kind,source",
+    [
+        ("600 USD", "number", "USD 600"),
+        ("1.2 million", "number", "1.2 million people"),
+        ("10,50,000/-", "number", "Rs. 10,50,000/-"),
+        ("30 days", "number", "thirty days"),
+        ("25 days", "text", "within twenty-five days"),
+        ("1st floor", "text", "on the first floor"),
+        ("3 May 2024", "text", "dated 03/05/2024"),
+        ("2024-05-03 to 2024-06-10", "date", "from 3 May 2024 to 10 June 2024"),
+        ("2024-05-03", "date", "3 May'24"),
+        ("2024-05-03", "date", "03 / 05 / 2024"),
+        ("1234 5678 9012", "text", "1234 5678 9012"),
+        ("Q4", "text", "in Q4"),
+        ("COVID-19", "text", "covid 19"),
+        ("9876543210", "phone", "Phone: 98765 43210\n12 MG Road"),
+        ("9876543210", "phone", "9876543210 400001"),
+        ("9876543210", "phone", "98765 43210 / 98765 43211"),
+        ("9876543210, 9876543211", "phone", "98765 43210 / 98765 43211"),
+        ("+919876543210", "phone", "+91-98765-43210\n2. Next"),
+        ("+919876543210", "phone", "98765 43210"),
+        ("09876543210", "phone", "98765 43210"),
+        ("+919876543210", "text", "+91 98765 43210"),
+        ("a@x.com", "email", "Write to a@x.com. Thanks"),
+    ],
+)
+def test_a_right_value_is_kept_however_it_is_written(value, kind, source):
+    assert find_issues([{"A": value}], [AgentColumn("A", kind)], [source]) == []
+
+
+def test_a_unit_written_differently_is_only_worth_a_look():
+    assert find_issues([{"A": "5 m"}], [AgentColumn("A", "number")], ["5 metres"]) == [CellIssue(0, "A", "5 m", False)]
+
+
+def test_the_number_behind_a_cell():
+    from decimal import Decimal
+
+    from app.agent.checks import single_number
+
+    for text, number in [("Rs. 1200", 1200), ("(500)", -500), ("2 lakh", 200000), ("1,200.50", Decimal("1200.5")), ("3 kg", 3), ("-4", -4)]:
+        assert single_number(text) == number
+    assert single_number("1.200,50") == Decimal("1200.5")
+    for text in ("", "n/a", "500-600", "1.200", "5 m", "45%"):  # none, two, or more than one reading
+        assert single_number(text) is None
+
+
+def test_floats_written_by_excel_are_the_same_number(tmp_path):
+    table = Table(["N"], [["0.30000000000000004"], ["1234.5600000000001"], ["33.333333333333336"]])
+    assert check_workbook(write_xlsx([table], tmp_path / "f.xlsx"), [table]) == []

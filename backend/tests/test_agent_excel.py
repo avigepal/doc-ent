@@ -410,3 +410,83 @@ def test_a_file_that_is_not_converted_yet(data, monkeypatch, tmp_path):
     use(monkeypatch, data / "raw/hr/r.pdf")
     with pytest.raises(ToolProblem, match="processing"):
         export_tables_of(None, SCOPE, ref="f12", fmt="xlsx", out_dir=tmp_path / "out")
+
+
+# ---------- found in review ----------
+
+
+def test_a_calculated_column_reads_its_numbers_properly(library, tmp_path):
+    library.documents = [doc("a.pdf", "Qty 2 price Rs. 1200 loss (500) and 1.200 pieces")]
+    columns = [AgentColumn("Qty", "number"), AgentColumn("Price", "number"), AgentColumn("Total", "calculated", "Qty * Price")]
+    for price, total in [("Rs. 1200", 2400), ("(500)", -1000), ("1.200", None)]:  # 1.200 can be read two ways
+        built, _ = build(library, LLM({"a.pdf": [{"Qty": 2, "Price": price}]}), tmp_path, columns=columns)
+        assert cells(built.path)[1][3] == total
+
+
+def test_stopping_stops_the_second_reads(library, tmp_path):
+    library.documents = [doc("a.pdf", "nothing matches")]
+    llm = LLM({"a.pdf": [{"Name": "nothing", "Amount": 1000 + i} for i in range(60)]})
+    generator = build_spreadsheet(
+        None, SCOPE, llm, request="x", columns=COLUMNS, one_row_per="item", refs=None, subject=None, sheet="S", fmt="xlsx",
+        confirmed=True, out_dir=tmp_path / "out", limits=LIMITS,
+    )  # fmt: skip
+    for event in generator:
+        if "again" in event["data"]["text"] and llm.reread_prompts:
+            break
+    generator.close()
+    stopped_at = len(llm.reread_prompts)
+    assert stopped_at < 10
+    import time
+
+    time.sleep(0.2)
+    assert len(llm.reread_prompts) <= stopped_at + 1
+
+
+def test_documents_left_out_of_a_big_subject_are_counted(library, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "report_subject_max_files", 3)
+    library.documents = many(8)
+    library.hits = SubjectHits({i: f"/raw/d{i}.pdf" for i in range(1, 6)}, [{i: 1 for i in range(1, 6)}])
+    rows = {f"d{i}.pdf": [{"Name": "John Smith", "Amount": i}] for i in range(1, 9)}
+    built, events = build(library, LLM(rows), tmp_path, subject="John Smith")
+    assert any("Found John Smith in 5 of 8" in e["data"]["text"] for e in events)
+    assert "best 3 of the 5 documents" in built.note
+    monkeypatch.setattr(settings, "report_confirm_above", 2)
+    plan, _ = build(library, LLM(rows), tmp_path, subject="John Smith")
+    assert "best 3 of the 5 documents" in plan.text
+
+
+def test_decimals_from_excel_survive_an_export(data, monkeypatch, tmp_path):
+    book = Workbook()
+    for row in [["N"], [0.1 + 0.2], [1234.56 + 1e-13], [100 / 3]]:
+        book.active.append(row)
+    book.save(data / "raw/hr/n.xlsx")
+    use(monkeypatch, data / "raw/hr/n.xlsx")
+    assert export_tables_of(None, SCOPE, ref="f12", fmt="xlsx", out_dir=tmp_path / "out").rows == 3
+
+
+def test_text_too_long_for_a_cell_is_cut_and_said(data, monkeypatch, tmp_path):
+    (data / "raw/hr/c.csv").write_text("a\n" + "x" * 40_000 + "\n", encoding="utf-8")
+    use(monkeypatch, data / "raw/hr/c.csv", "text/csv")
+    built = export_tables_of(None, SCOPE, ref="f12", fmt="xlsx", out_dir=tmp_path / "out")
+    assert "1 cell" in built.note and "32,767" in built.note and "same tables, rows and cells" not in built.note
+
+
+def test_tables_with_hindi_titles_export_to_csv(data, monkeypatch, tmp_path):
+    import zipfile
+
+    (data / "converted/hr/r.md").write_text("## बिक्री\n| a |\n|---|\n| 1 |\n\n## कर्मचारी\n| b |\n|---|\n| 2 |\n", encoding="utf-8")
+    use(monkeypatch, data / "raw/hr/r.pdf")
+    built = export_tables_of(None, SCOPE, ref="f12", fmt="csv", out_dir=tmp_path / "out")
+    with zipfile.ZipFile(built.path) as bundle:
+        assert bundle.namelist() == ["बिक्री.csv", "कर्मचारी.csv"]
+    assert [p.name for p in (tmp_path / "out").iterdir()] == ["r-tables.zip"]
+
+
+def test_a_semicolon_csv_and_a_windows_encoding_are_read(data, monkeypatch):
+    (data / "raw/hr/c.csv").write_text("name;price\nA;1,5\nB;2,5\n", encoding="utf-8")
+    use(monkeypatch, data / "raw/hr/c.csv", "text/csv")
+    assert excel.tables_of(None, SCOPE, "f12")[0].rows == [["A", "1,5"], ["B", "2,5"]]
+    (data / "raw/hr/c.csv").write_bytes("name,city\nJosé,Málaga\n".encode("cp1252"))
+    assert excel.tables_of(None, SCOPE, "f12")[0].rows == [["José", "Málaga"]]
+    (data / "raw/hr/c.csv").write_text('name,note\nA,"x; y; z"\n', encoding="utf-8")
+    assert excel.tables_of(None, SCOPE, "f12")[0].rows == [["A", "x; y; z"]]

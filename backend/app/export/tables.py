@@ -11,6 +11,7 @@ so a table of rows that did not come from Markdown can be written the same way.
 from __future__ import annotations
 
 import csv
+import io
 import re
 import zipfile
 from dataclasses import dataclass, field
@@ -196,12 +197,28 @@ def csv_safe(text: str) -> str:
     return text
 
 
-def _write_csv(table: Table, path: Path) -> None:
+def _csv_bytes(table: Table) -> bytes:
+    text = io.StringIO(newline="")
+    writer = csv.writer(text)
+    writer.writerow([csv_safe(h) for h in table.headers])
+    writer.writerows([[csv_safe(c) for c in row] for row in table.rows])
     # utf-8 with a BOM: Excel then opens accented and non-Latin text correctly
-    with path.open("w", encoding="utf-8-sig", newline="") as handle:
-        writer = csv.writer(handle)
-        writer.writerow([csv_safe(h) for h in table.headers])
-        writer.writerows([[csv_safe(c) for c in row] for row in table.rows])
+    return text.getvalue().encode("utf-8-sig")
+
+
+# what Windows does not allow in a file name, beyond what a sheet name already leaves out
+_BAD_FILE_CHARS = re.compile(r'[<>"|\x00-\x1f]+')
+
+
+def _member_names(tables: list[Table]) -> list[str]:
+    """One unique file name per table in a zip; letters of every script are kept."""
+    names: list[str] = []
+    for number, sheet in enumerate(_sheet_names(tables), start=1):
+        name = _BAD_FILE_CHARS.sub("-", sheet).strip(" .-") or f"table {number}"
+        if name.lower() in {n.lower() for n in names}:
+            name = f"{name} {number}"
+        names.append(name)
+    return names
 
 
 def write_csv(tables: list[Table], path: Path) -> Path:
@@ -211,15 +228,12 @@ def write_csv(tables: list[Table], path: Path) -> Path:
         raise NoTablesError("there is no table to put in a CSV file")
     path.parent.mkdir(parents=True, exist_ok=True)
     if len(tables) == 1:
-        _write_csv(tables[0], path)
+        path.write_bytes(_csv_bytes(tables[0]))
         return path
     archive = path.with_suffix(".zip")
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
-        for table, name in zip(tables, _sheet_names(tables)):
-            member = path.parent / f"{name}.csv"
-            _write_csv(table, member)
-            bundle.write(member, arcname=f"{re.sub(r'[^A-Za-z0-9_. -]+', '-', name).strip() or 'table'}.csv")
-            member.unlink()
+        for table, name in zip(tables, _member_names(tables)):
+            bundle.writestr(f"{name}.csv", _csv_bytes(table))
     return archive
 
 
