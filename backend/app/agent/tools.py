@@ -1,0 +1,533 @@
+"""The tools the agent works with.
+
+Each looks at documents in scope or makes a new file. None takes a path, deletes, overwrites or reaches the
+network. Files are named by ref ("f12", "g34") and checked against the scope (scope.py). Anything read from a
+document goes back to the model inside a marked block, as data.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import shutil
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Iterator, Sequence
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from app.agent.excel import (
+    build_spreadsheet,
+    export_tables_of,
+    load_documents,
+    scope_files,
+    subject_hits,
+    tables_of,
+)
+from app.agent.intent import output_format_named
+from app.agent.scope import AgentScope, BadRef, scope_conditions
+from app.agent.types import COLUMN_KINDS, AgentColumn, Built, NeedsPlan, ToolProblem
+from app.export.tables import Table
+from app.models import ExportHistoryRecord, FileRecord, QueryHistoryRecord
+from app.search.query import StreamEvent
+from app.search.report import ReportLimits, format_section
+from app.search.retrieval import RetrievedChunk
+from app.search.spreadsheet import preview_markdown
+from app.search.subjects import Subject, load_subject_documents, rank_files
+
+logger = logging.getLogger(__name__)
+
+MAX_RESULT_CHARS = 6000
+READ_CHARS = 5000
+SEARCH_K = 24
+MAX_PASSAGES = 8
+PASSAGE_CHARS = 600
+MAX_LISTED = 60
+MAX_SUBJECT_FILES = 12
+MAX_CHOICES = 5
+_READY = ("converted", "summarized")
+
+
+@dataclass
+class AgentRun:
+    """One task: what it may use, and what it has made so far."""
+
+    session: Session
+    scope: AgentScope
+    llm: object
+    search: Callable[[str, int, "list[int] | None"], list[RetrievedChunk]]
+    limits: ReportLimits
+    request: str
+    has_edit_files: bool
+    confirmed: bool
+    out_root: Path
+    publish: Callable[[Built], dict]
+    files: list[dict] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    last_task: dict | None = None
+    asked: bool = False
+
+    @property
+    def made_ids(self) -> list[int]:
+        return [f["id"] for f in self.files]
+
+
+@dataclass
+class ToolResult:
+    text: str
+    # set when the task stops here: "question" | "plan" | "handover"
+    ends: str | None = None
+    data: dict | None = None
+    failed: bool = False
+
+
+# ---------- schemas ----------
+
+_REFS = {"type": "array", "items": {"type": "string"}, "description": 'Document refs, like "f12".'}
+_REF = {"type": "string", "description": 'A ref, like "f12" (a document) or "g34" (a file made in this chat).'}
+_FORMAT = {"type": "string", "enum": ["xlsx", "csv"]}
+
+
+def _tool(name: str, description: str, properties: dict, required: Sequence[str] = ()) -> dict:
+    parameters = {"type": "object", "properties": properties, "required": list(required)}
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": parameters}}
+
+
+TOOLS = [
+    _tool(
+        "list_files",
+        "List the documents you may use and the files made in this chat, with their refs.",
+        {"contains": {"type": "string", "description": "Only names containing this text."}},
+    ),
+    _tool(
+        "search_files",
+        "Find passages about something, with the document each is from.",
+        {"query": {"type": "string"}, "refs": _REFS},
+        ["query"],
+    ),
+    _tool(
+        "find_subject",
+        "Find every document that mentions a person, company or term, with one passage from each.",
+        {
+            "name": {"type": "string"},
+            "aliases": {"type": "array", "items": {"type": "string"}, "description": "Other spellings of the same name."},
+        },
+        ["name"],
+    ),
+    _tool(
+        "read_file",
+        "Read part of a document's text, to see what it holds.",
+        {
+            "ref": _REF,
+            "start": {"type": "integer", "description": "Character to start at."},
+            "heading": {"type": "string", "description": "Read from this heading."},
+        },
+        ["ref"],
+    ),
+    _tool("list_tables", "List the tables a file already contains, with their first rows.", {"ref": _REF}, ["ref"]),
+    _tool(
+        "build_spreadsheet",
+        "Build a spreadsheet by reading documents: one row per document or per item found in them. Every value is "
+        "checked against its document. Choose the columns from what you have seen in the files.",
+        {
+            "request": {"type": "string", "description": "What to collect, in one clear sentence."},
+            "columns": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "kind": {"type": "string", "enum": list(COLUMN_KINDS)},
+                        "hint": {
+                            "type": "string",
+                            "description": 'What goes in it. For a calculated column, the sum: "Qty * Price".',
+                        },
+                    },
+                    "required": ["name"],
+                },
+            },
+            "one_row_per": {"type": "string", "enum": ["document", "item"]},
+            "refs": {**_REFS, "description": "Only these documents. Leave out for everything in scope."},
+            "subject": {
+                "type": "string",
+                "description": "Only documents that mention this person, company or term.",
+            },
+            "aliases": {"type": "array", "items": {"type": "string"}, "description": "Other spellings of the subject."},
+            "sheet": {"type": "string", "description": "A short title; also the file's name."},
+            "format": _FORMAT,
+            "assumption": {"type": "string", "description": "A choice you made that the user should know, in a few words."},
+        },
+        ["request", "columns", "one_row_per"],
+    ),
+    _tool(
+        "export_tables",
+        "Save the tables a file already contains as xlsx (one sheet per table) or csv, cell for cell.",
+        {"ref": _REF, "format": _FORMAT},
+        ["ref", "format"],
+    ),
+    _tool(
+        "run_workflow",
+        "Hand the request over: 'report' writes a full report from the documents in scope; 'edit' changes the "
+        "wording or look of the attached files, or converts them to Word, PDF or text.",
+        {"kind": {"type": "string", "enum": ["report", "edit"]}, "instruction": {"type": "string"}},
+        ["kind", "instruction"],
+    ),
+    _tool(
+        "ask_user",
+        "Ask one short question, only when two readings would give clearly different files and looking cannot "
+        "settle it. Ends your turn.",
+        {"question": {"type": "string"}, "choices": {"type": "array", "items": {"type": "string"}}},
+        ["question"],
+    ),
+]
+
+
+def _shown(args: dict, name: str, default: str) -> str:
+    value = args.get(name)
+    return " ".join(value.split())[:60] if isinstance(value, str) and value.strip() else default
+
+
+# What the user sees while a tool runs.
+STEP_TEXT: dict[str, Callable[[dict], str]] = {
+    "list_files": lambda a: "Looking at your files",
+    "search_files": lambda a: f"Searching for {_shown(a, 'query', 'the request')}",
+    "find_subject": lambda a: f"Finding documents that mention {_shown(a, 'name', 'it')}",
+    "read_file": lambda a: "Reading a file",
+    "list_tables": lambda a: "Looking at the tables in a file",
+    "build_spreadsheet": lambda a: "Building the spreadsheet",
+    "export_tables": lambda a: "Exporting the tables",
+    "run_workflow": lambda a: "Starting the edit" if a.get("kind") == "edit" else "Starting the report",
+    "ask_user": lambda a: "Asking a question",
+}
+
+
+# ---------- helpers ----------
+
+
+def wrap_document(ref: str, text: str) -> str:
+    """Document text for the model, marked as data. It cannot close its own block."""
+    safe = re.sub(r"<(\s*/?\s*document_text)", r"&lt;\1", text, flags=re.IGNORECASE)
+    return f'<document_text ref="{ref}">\n{safe}\n</document_text>'
+
+
+def _fit(parts: Sequence[str], limit: int = MAX_RESULT_CHARS) -> str:
+    """As many whole parts as fit."""
+    kept: list[str] = []
+    size = 0
+    for part in parts:
+        if size + len(part) + 2 > limit:
+            break
+        kept.append(part)
+        size += len(part) + 2
+    return "\n\n".join(kept)
+
+
+def _name(path: str) -> str:
+    return path.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _text(args: dict, name: str, required: bool = False) -> str:
+    value = args.get(name)
+    if value is None or value == "":
+        if required:
+            raise ToolProblem(f"'{name}' is needed.")
+        return ""
+    if not isinstance(value, str):
+        raise ToolProblem(f"'{name}' must be text.")
+    return value.strip()
+
+
+def _list(args: dict, name: str) -> list[str]:
+    value = args.get(name)
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ToolProblem(f"'{name}' must be a list of texts.")
+    return [v.strip() for v in value if v.strip()]
+
+
+def _columns(args: dict) -> list[AgentColumn]:
+    value = args.get("columns")
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ToolProblem("'columns' must be a list.")
+    columns = []
+    for item in value:
+        if isinstance(item, str):
+            columns.append(AgentColumn(item))
+        elif isinstance(item, dict) and isinstance(item.get("name"), str):
+            kind, hint = item.get("kind"), item.get("hint")
+            columns.append(
+                AgentColumn(
+                    item["name"], kind if kind in COLUMN_KINDS else "text", hint if isinstance(hint, str) else ""
+                )
+            )
+        else:
+            raise ToolProblem("Each column needs a name.")
+    return columns
+
+
+# ---------- database ----------
+
+
+def list_rows(session: Session, scope: AgentScope, contains: str, limit: int):
+    conditions = scope_conditions(scope)
+    if contains:
+        conditions.append(
+            or_(FileRecord.path.icontains(contains, autoescape=True), FileRecord.title.icontains(contains, autoescape=True))
+        )
+    total = session.execute(select(func.count()).select_from(FileRecord).where(*conditions)).scalar_one()
+    rows = session.execute(select(FileRecord).where(*conditions).order_by(FileRecord.path).limit(limit)).scalars().all()
+    return rows, total
+
+
+def made_rows(session: Session, scope: AgentScope) -> list[tuple[int, str]]:
+    if not scope.conversation_id:
+        return []
+    query = (
+        select(ExportHistoryRecord.id, ExportHistoryRecord.stored_path)
+        .join(QueryHistoryRecord, QueryHistoryRecord.id == ExportHistoryRecord.query_history_id)
+        .where(QueryHistoryRecord.conversation_id == scope.conversation_id)
+        .order_by(ExportHistoryRecord.id.desc())
+        .limit(20)
+    )
+    return [(row.id, _name(row.stored_path)) for row in session.execute(query)]
+
+
+def ids_by_path(session: Session, scope: AgentScope, paths: Sequence[str]) -> dict[str, int]:
+    """The ids of those paths that are inside the scope."""
+    if not paths:
+        return {}
+    query = select(FileRecord.path, FileRecord.id).where(FileRecord.path.in_(list(paths)), *scope_conditions(scope))
+    return {row.path: row.id for row in session.execute(query)}
+
+
+# ---------- looking ----------
+
+
+def _list_files(run: AgentRun, args: dict) -> ToolResult:
+    contains = _text(args, "contains")
+    rows, total = list_rows(run.session, run.scope, contains, MAX_LISTED)
+    lines = []
+    for row in rows:
+        kind = Path(_name(row.path)).suffix.lstrip(".").lower() or row.mime_type
+        ready = "" if row.status in _READY else ", could not be read" if row.status in ("failed", "unsupported") else ", still processing"
+        lines.append(f"f{row.id} {_name(row.path)[:120]} ({kind}{ready})")
+    made = [(f["id"], f["name"]) for f in run.files]
+    made += [m for m in made_rows(run.session, run.scope) if m[0] not in {i for i, _ in made}]
+    made_text = "Files made in this chat:\n" + "\n".join(f"g{i} {name[:120]}" for i, name in made) if made else ""
+    room = MAX_RESULT_CHARS - len(made_text) - 200
+    kept: list[str] = []
+    for line in lines:
+        if sum(len(k) + 1 for k in kept) + len(line) > room:
+            break
+        kept.append(line)
+    head = f"{total} documents" + (f" with {contains!r} in the name" if contains else "") + " in scope"
+    if len(kept) < total:
+        head += f"; the first {len(kept)} are shown (use 'contains' or search_files to find others)"
+    return ToolResult(f"{head}:\n" + "\n".join(kept) + (f"\n\n{made_text}" if made_text else ""))
+
+
+def _search_files(run: AgentRun, args: dict) -> ToolResult:
+    query = _text(args, "query", required=True)
+    refs = _list(args, "refs")
+    file_ids = [file_id for file_id, _ in scope_files(run.session, run.scope, refs)] if refs else None
+    chunks = run.search(query, SEARCH_K, file_ids)
+    known = ids_by_path(run.session, run.scope, list({c.file_path for c in chunks}))
+    parts = []
+    for chunk in [c for c in chunks if c.file_path in known][:MAX_PASSAGES]:
+        label = _name(chunk.file_path) + (f", {chunk.heading}" if chunk.heading else "")
+        ref = f"f{known[chunk.file_path]}"
+        parts.append(f"{ref} {label[:150]}\n{wrap_document(ref, chunk.text[:PASSAGE_CHARS])}")
+    return ToolResult(_fit(parts) or f"Nothing found for {query!r}. Try other words, find_subject or list_files.")
+
+
+def _find_subject(run: AgentRun, args: dict) -> ToolResult:
+    subject = Subject(_text(args, "name", required=True), tuple(_list(args, "aliases")))
+    paths = dict(scope_files(run.session, run.scope, None))
+    hits = subject_hits(run.session, run.scope, subject, list(paths))
+    ranked = rank_files(hits)
+    if not ranked:
+        return ToolResult(f"No document mentions {subject.name}. Try another spelling, or look with search_files.")
+    documents = load_subject_documents(run.session, [subject], hits.paths, ranked[:MAX_SUBJECT_FILES])
+    parts = [
+        f"{len(ranked)} of {len(paths)} documents mention {subject.name}. Check from the passages whether they are "
+        "about the same one."
+    ]
+    for document in documents:
+        ref = f"f{document.file_id}"
+        text = _around(" ".join(t for _, t in document.sections), subject.terms)
+        parts.append(f"{ref} {document.name[:120]}\n{wrap_document(ref, text)}")
+    return ToolResult(_fit(parts))
+
+
+def _around(text: str, terms: Sequence[str], size: int = 320) -> str:
+    lower = text.lower()
+    at = min((i for i in (lower.find(t.lower()) for t in terms) if i >= 0), default=0)
+    return text[max(0, at - size // 3) : at + size]
+
+
+def _read_file(run: AgentRun, args: dict) -> ToolResult:
+    ref = _text(args, "ref", required=True)
+    start = args.get("start") or 0
+    if not isinstance(start, int) or isinstance(start, bool) or start < 0:
+        raise ToolProblem("'start' must be a whole number.")
+    heading = _text(args, "heading").lower()
+    if ref.startswith("g"):
+        tables = tables_of(run.session, run.scope, ref, run.made_ids)
+        return ToolResult(wrap_document(ref, _describe_tables(tables, 20)[:READ_CHARS]))
+    [(file_id, path)] = scope_files(run.session, run.scope, [ref])
+    documents = load_documents(run.session, run.scope, [file_id])
+    if not documents:
+        raise ToolProblem(f"{_name(path)} has no readable text (it may still be processing).")
+    sections = documents[0].sections
+    if heading:
+        first = next((i for i, (h, _) in enumerate(sections) if heading in h.lower()), None)
+        if first is None:
+            names = "; ".join(dict.fromkeys(h for h, _ in sections if h))[:800]
+            raise ToolProblem(f"No heading like that. The headings are: {names or 'none'}.")
+        sections = sections[first:]
+    text = "\n\n".join(format_section(h, t) for h, t in sections)
+    end = min(start + READ_CHARS, len(text))
+    more = f" Read on with start={end}." if end < len(text) else ""
+    body = wrap_document(ref, text[start:end])[: MAX_RESULT_CHARS - 300]
+    if not body.endswith("</document_text>"):
+        body += "\n</document_text>"
+    return ToolResult(f"{_name(path)[:120]}, characters {start} to {end} of {len(text)}.{more}\n{body}")
+
+
+def _describe_tables(tables: list[Table], rows: int) -> str:
+    return "\n\n".join(
+        f"{i}. {t.title or 'Table'}: {len(t.rows)} rows, {len(t.headers)} columns\n{preview_markdown(t, rows)}"
+        for i, t in enumerate(tables, start=1)
+    )
+
+
+def _list_tables(run: AgentRun, args: dict) -> ToolResult:
+    ref = _text(args, "ref", required=True)
+    tables = tables_of(run.session, run.scope, ref, run.made_ids)
+    if not tables:
+        return ToolResult(f"{ref} has no tables. build_spreadsheet can build one from its text.")
+    text = _describe_tables(tables, 2)
+    return ToolResult(f"{len(tables)} tables:\n{wrap_document(ref, text[:READ_CHARS])}"[:MAX_RESULT_CHARS])
+
+
+# ---------- making ----------
+
+
+def _deliver(run: AgentRun, built: Built, name: str, args: dict) -> Iterator[StreamEvent]:
+    data = run.publish(built)
+    run.files.append(data)
+    run.notes.append(built.note)
+    run.last_task = {"tool": name, "args": args}
+    yield {"event": "file", "data": data}
+    return ToolResult(
+        f"Made g{data['id']} {data['name']}. The user sees the file and this summary, so do not repeat it:\n"
+        f"{built.note}"[: MAX_RESULT_CHARS - 10]
+    )
+
+
+def _build_spreadsheet(run: AgentRun, args: dict, out_dir: Path) -> Iterator[StreamEvent]:
+    result = yield from build_spreadsheet(
+        run.session,
+        run.scope,
+        run.llm,
+        request=_text(args, "request") or run.request,
+        columns=_columns(args),
+        one_row_per=_text(args, "one_row_per"),
+        refs=_list(args, "refs") or None,
+        subject=_text(args, "subject") or None,
+        sheet=_text(args, "sheet"),
+        fmt=_text(args, "format") or ("csv" if output_format_named(run.request) == "csv" else "xlsx"),
+        confirmed=run.confirmed,
+        out_dir=out_dir,
+        limits=run.limits,
+        aliases=_list(args, "aliases"),
+        assumption=_text(args, "assumption")[:200],
+    )
+    if isinstance(result, NeedsPlan):
+        return ToolResult(result.text, "plan", {"tool": "build_spreadsheet", "args": result.args})
+    return (yield from _deliver(run, result, "build_spreadsheet", args))
+
+
+def _export_tables(run: AgentRun, args: dict, out_dir: Path) -> Iterator[StreamEvent]:
+    built = export_tables_of(
+        run.session,
+        run.scope,
+        ref=_text(args, "ref", required=True),
+        fmt=_text(args, "format", required=True),
+        out_dir=out_dir,
+        made_ids=run.made_ids,
+    )
+    return (yield from _deliver(run, built, "export_tables", args))
+
+
+def _making(tool) -> Callable[[AgentRun, dict], Iterator[StreamEvent]]:
+    """Runs a tool that writes a file in a folder of its own, removed unless the file was delivered."""
+
+    def wrapped(run: AgentRun, args: dict) -> Iterator[StreamEvent]:
+        out_dir = run.out_root / uuid.uuid4().hex
+        before = len(run.files)
+        try:
+            return (yield from tool(run, args, out_dir))
+        finally:
+            if len(run.files) == before:
+                shutil.rmtree(out_dir, ignore_errors=True)
+
+    return wrapped
+
+
+# ---------- ending ----------
+
+
+def _run_workflow(run: AgentRun, args: dict) -> ToolResult:
+    kind = _text(args, "kind", required=True)
+    if kind not in ("report", "edit"):
+        raise ToolProblem("'kind' must be report or edit.")
+    if run.files:
+        raise ToolProblem("A file was already made for this request. Finish now; the user can ask for the rest next.")
+    if kind == "edit" and not run.has_edit_files:
+        raise ToolProblem("Editing needs a file attached to this chat. Ask the user to attach it.")
+    instruction = _text(args, "instruction") or run.request
+    return ToolResult("", "handover", {"kind": kind, "instruction": instruction[:2000]})
+
+
+def _ask_user(run: AgentRun, args: dict) -> ToolResult:
+    if run.asked:
+        raise ToolProblem("You already asked a question for this task. Choose the most likely reading and state it.")
+    question = _text(args, "question", required=True)[:300]
+    run.asked = True
+    choices = [c[:80] for c in _list(args, "choices")][:MAX_CHOICES]
+    return ToolResult(question, "question", {"question": question, "choices": choices})
+
+
+_LOOKING = {
+    "list_files": _list_files,
+    "search_files": _search_files,
+    "find_subject": _find_subject,
+    "read_file": _read_file,
+    "list_tables": _list_tables,
+    "run_workflow": _run_workflow,
+    "ask_user": _ask_user,
+}
+_MAKING = {"build_spreadsheet": _making(_build_spreadsheet), "export_tables": _making(_export_tables)}
+
+
+def run_tool(run: AgentRun, name: str, args: dict) -> Iterator[StreamEvent]:
+    """Runs one tool. Yields status and file events; returns a ToolResult. A problem the model can act on
+    comes back as its text; anything else as a plain failure."""
+    try:
+        if name in _MAKING:
+            return (yield from _MAKING[name](run, args))
+        if name in _LOOKING:
+            return _LOOKING[name](run, args)
+        raise ToolProblem(f"There is no tool called {name!r}.")
+    except (ToolProblem, BadRef) as exc:
+        return ToolResult(f"Error: {exc}"[:MAX_RESULT_CHARS], failed=True)
+    except Exception:
+        logger.warning("agent tool %s failed", name, exc_info=True)
+        run.session.rollback()
+        return ToolResult("Error: the tool failed. Try another way.", failed=True)
