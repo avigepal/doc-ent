@@ -104,6 +104,8 @@ class DocumentRows:
     rows: list[dict] = field(default_factory=list)
     pieces: int = 0
     failed_pieces: int = 0
+    # the text of each piece; a row's "_piece" says which one it was read from
+    piece_texts: list[str] = field(default_factory=list)
 
 
 # ---------- the plan ----------
@@ -238,6 +240,51 @@ def _extract_user(request: str, plan: SheetPlan, document: ReportDocument, piece
     )
 
 
+def read_rows(
+    request: str, plan: SheetPlan, documents: list[ReportDocument], llm: LLMClient, limits: ReportLimits
+) -> Iterator[StreamEvent]:
+    """Reads every document in pieces, `limits.parallel` at a time, for the planned columns. Yields status
+    lines; returns one DocumentRows per document, its rows in reading order."""
+    pieces: list[tuple[int, int, str]] = []
+    results = [DocumentRows(name=d.name) for d in documents]
+    for index, document in enumerate(documents):
+        batches = batch_sections(document.sections, limits.batch_chars)
+        results[index].pieces = len(batches)
+        results[index].piece_texts = batches
+        pieces.extend((index, number, batch) for number, batch in enumerate(batches))
+
+    column_list = ", ".join(c.name for c in plan.columns)
+    yield _status(f"Reading {len(documents)} document{'s' if len(documents) != 1 else ''} for: {column_list}")
+
+    found: dict[tuple[int, int], list[dict]] = {}
+
+    def read(piece: tuple[int, int, str]) -> tuple[int, int, list[dict] | None]:
+        index, number, text = piece
+        try:
+            data = chat_json(llm, EXTRACT_SYSTEM_PROMPT, _extract_user(request, plan, documents[index], text), temperature=0.1)
+        except Exception:
+            logger.warning("reading %s for the spreadsheet failed", documents[index].name, exc_info=True)
+            return index, number, None
+        return index, number, parse_rows(data, plan.columns)
+
+    executor = ThreadPoolExecutor(max_workers=max(1, min(limits.parallel, len(pieces) or 1)))
+    try:
+        futures = [executor.submit(read, piece) for piece in pieces]
+        for done, future in enumerate(as_completed(futures), start=1):
+            index, number, rows = future.result()
+            if rows is None:
+                results[index].failed_pieces += 1
+            else:
+                found[index, number] = [{**row, "_piece": number} for row in rows]
+            yield _status(f"Reading your documents… {done} of {len(pieces)} parts done ({documents[index].name})")
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)  # a stopped run must not keep starting reads
+
+    for index, number in sorted(found):
+        results[index].rows.extend(found[index, number])
+    return results
+
+
 def spreadsheet_events(
     request: str,
     documents: list[ReportDocument],
@@ -279,42 +326,11 @@ def spreadsheet_events(
         yield from _message(NO_COLUMNS_MESSAGE)
         return
 
-    pieces: list[tuple[int, str]] = []
-    results = [DocumentRows(name=d.name) for d in documents]
-    for index, document in enumerate(documents):
-        batches = batch_sections(document.sections, limits.batch_chars)
-        results[index].pieces = len(batches)
-        pieces.extend((index, batch) for batch in batches)
-
     column_list = ", ".join(c.name for c in plan.columns)
-    yield _status(f"Reading {len(documents)} document{'s' if len(documents) != 1 else ''} for: {column_list}")
-
-    found: dict[int, list[dict]] = {index: [] for index in range(len(documents))}
-
-    def read(piece: tuple[int, str]) -> tuple[int, list[dict] | None]:
-        index, text = piece
-        try:
-            data = chat_json(llm, EXTRACT_SYSTEM_PROMPT, _extract_user(request, plan, documents[index], text), temperature=0.1)
-        except Exception:
-            logger.warning("reading %s for the spreadsheet failed", documents[index].name, exc_info=True)
-            return index, None
-        return index, parse_rows(data, plan.columns)
-
-    executor = ThreadPoolExecutor(max_workers=max(1, min(limits.parallel, len(pieces) or 1)))
-    try:
-        futures = [executor.submit(read, piece) for piece in pieces]
-        for done, future in enumerate(as_completed(futures), start=1):
-            index, rows = future.result()
-            if rows is None:
-                results[index].failed_pieces += 1
-            else:
-                found[index].extend(rows)
-            yield _status(f"Reading your documents… {done} of {len(pieces)} parts done ({documents[index].name})")
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)  # a stopped run must not keep starting reads
-
-    for index, result in enumerate(results):
-        result.rows = merge_document_rows(found[index], plan.columns) if plan.one_row_per == "document" else found[index]
+    results = yield from read_rows(request, plan, documents, llm, limits)
+    if plan.one_row_per == "document":
+        for result in results:
+            result.rows = merge_document_rows(result.rows, plan.columns)
 
     table, truncated = build_table(plan, results)
     failed = [r for r in results if r.failed_pieces]

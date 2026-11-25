@@ -36,6 +36,11 @@ class Table:
     rows: list[list[str]]
     title: str = ""
     sheet: str = field(default="", repr=False)
+    # columns (by position) whose values stay text: phone numbers, ids
+    text_columns: frozenset[int] = field(default=frozenset(), repr=False)
+
+    def cell_values(self, row: list[str]) -> list:
+        return [c if i in self.text_columns else as_cell_value(c) for i, c in enumerate(row)]
 
 
 class NoTablesError(ValueError):
@@ -160,7 +165,7 @@ def write_xlsx(tables: list[Table], path: Path) -> Path:
     workbook.remove(workbook.active)
     for table, name in zip(tables, _sheet_names(tables)):
         sheet = workbook.create_sheet(name)
-        for r, values in enumerate([table.headers] + [[as_cell_value(c) for c in row] for row in table.rows], start=1):
+        for r, values in enumerate([table.headers] + [table.cell_values(row) for row in table.rows], start=1):
             for c, value in enumerate(values, start=1):
                 cell = sheet.cell(row=r, column=c, value=value)
                 if isinstance(value, str) and value.startswith("="):

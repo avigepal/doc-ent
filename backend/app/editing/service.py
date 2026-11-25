@@ -27,7 +27,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.conversion.backends import clean_converted_markdown
 from app.editing.engine import (
     DocumentTooLargeError,
     EditLLM,
@@ -55,8 +54,8 @@ from app.editing.pdf_layout import edit_pdf
 from app.editing.request import split_request
 from app.editing.xlsx_ops import XlsxResult, edit_xlsx
 from app.editing.styling import mentions_style
-from app.handlers.registry import is_plain_text
 from app.history.store import edits_in_conversation, record_export
+from app.ingestion.source_text import load_source_text
 from app.models import FileRecord
 
 logger = logging.getLogger(__name__)
@@ -65,9 +64,6 @@ MAX_FILES_PER_EDIT = 5
 
 # edited files whose changes can be accepted or rejected one by one (changes.py)
 REVIEWABLE_FORMATS = ("docx", "pdf")
-
-# Docling leaves "<!-- image -->" where a picture was; it's noise in an edit.
-_IMAGE_PLACEHOLDER = re.compile(r"<!--\s*image\s*-->\n*")
 
 # The edited text is kept next to each result, so the next edit in the chat
 # can start from it (the PDF/Word file itself can't be read back faithfully).
@@ -88,21 +84,6 @@ NEED_FILE_MESSAGE = (
     "To edit a file, attach it first with the upload button next to the message box, "
     "then tell me what to change."
 )
-
-
-def load_source_text(file_record: FileRecord, data_dir: str) -> str:
-    """The text of an uploaded file: the file itself if it is text, otherwise
-    the Markdown it was converted to when it was ingested."""
-    path = Path(file_record.path)
-    if is_plain_text(file_record.mime_type, path.name):
-        return path.read_text(encoding="utf-8", errors="replace")
-
-    converted = (Path(data_dir) / "converted" / path.relative_to(Path(data_dir) / "raw")).with_suffix(".md")
-    if not converted.exists():
-        raise FileNotFoundError("it hasn't finished processing yet, try again in a moment")
-    text = converted.read_text(encoding="utf-8", errors="replace")
-    # files converted before the cleanup existed still carry the junk
-    return clean_converted_markdown(_IMAGE_PLACEHOLDER.sub("", text))
 
 
 def wants_original(instruction: str) -> bool:

@@ -20,7 +20,7 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 from app.agent.types import AgentColumn
-from app.export.tables import Table, as_cell_value, csv_safe
+from app.export.tables import Table, csv_safe
 
 MIN_WORD_OVERLAP = 0.5
 
@@ -305,7 +305,7 @@ def check_workbook(path: Path, tables: list[Table]) -> list[str]:
         return [f"it has {len(sheets)} sheets instead of {len(tables)}"]
     problems = []
     for sheet, table in zip(sheets, tables):
-        expected = [list(table.headers)] + [[as_cell_value(c) for c in row] for row in table.rows]
+        expected = [list(table.headers)] + [table.cell_values(row) for row in table.rows]
         if sheet.max_row != len(expected):
             problems.append(f"sheet {sheet.title}: {sheet.max_row} rows instead of {len(expected)}")
             continue
