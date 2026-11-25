@@ -10,9 +10,15 @@ which uses httpx.MockTransport — no real network calls, no server needed).
 from __future__ import annotations
 
 import json
+import re
 from typing import Iterator
 
 import httpx
+
+
+class ToolsUnsupported(Exception):
+    """The server or the model cannot take tool calls (llama-server was started without --jinja, or the
+    model's chat template has no tools)."""
 
 
 class LlamaClient:
@@ -72,6 +78,44 @@ class LlamaClient:
         response.raise_for_status()
         data = response.json()
         return data["choices"][0]["message"]["content"]
+
+    def chat_tools(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        temperature: float = 0.1,
+        max_tokens: int = 2000,
+        extra_body: dict | None = None,
+    ) -> dict:
+        """One turn of a tool-calling conversation: {"content": str, "tool_calls": [{"id", "name",
+        "arguments"}]}, where arguments is the raw JSON text the model wrote."""
+        headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else None
+        body: dict = {
+            "model": self._model_name(),
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": "auto",
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        body.update(self._with_defaults(extra_body))
+        response = self._client.post(f"{self._base_url}/v1/chat/completions", json=body, headers=headers)
+        if response.status_code in (400, 500) and re.search(r"tools?\b|jinja", response.text, re.IGNORECASE):
+            raise ToolsUnsupported(response.text[:300])
+        response.raise_for_status()
+        message = response.json()["choices"][0]["message"]
+        content = message.get("content") or ""
+        calls = [
+            {
+                "id": str(call.get("id") or f"call_{i}"),
+                "name": str((call.get("function") or {}).get("name") or ""),
+                "arguments": _arguments_text((call.get("function") or {}).get("arguments")),
+            }
+            for i, call in enumerate(message.get("tool_calls") or [])
+        ]
+        if not calls and "<tool_call>" in content:
+            raise ToolsUnsupported("the server returned the tool call as text")
+        return {"content": content, "tool_calls": calls}
 
     def chat_with_image(
         self,
@@ -146,6 +190,12 @@ class LlamaClient:
                 delta = json.loads(payload)["choices"][0]["delta"].get("content")
                 if delta:
                     yield delta
+
+
+def _arguments_text(arguments) -> str:
+    if isinstance(arguments, str):
+        return arguments
+    return json.dumps(arguments if arguments is not None else {})
 
 
 def text_client_defaults(thinking: bool) -> dict:

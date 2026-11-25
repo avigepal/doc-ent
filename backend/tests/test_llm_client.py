@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from app.summarization.llm_client import LlamaClient
+from app.summarization.llm_client import LlamaClient, ToolsUnsupported
 
 
 def _client_with_transport(handler) -> LlamaClient:
@@ -109,3 +109,69 @@ def test_thinking_on_adds_nothing():
     client, sent = _capturing(text_client_defaults(thinking=True))
     client.chat("s", "u")
     assert "chat_template_kwargs" not in sent[0]
+
+
+# ---------- tool calls ----------
+
+TOOLS = [{"type": "function", "function": {"name": "list_files", "description": "d", "parameters": {"type": "object", "properties": {}}}}]
+
+
+def _tool_client(handler):
+    return LlamaClient("http://x", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def _tool_reply(message):
+    return httpx.Response(200, json={"choices": [{"message": message}]})
+
+
+def test_chat_tools_sends_tools_and_parses_calls():
+    seen = {}
+
+    def handler(request):
+        seen.update(json.loads(request.content))
+        return _tool_reply(
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "list_files", "arguments": "{}"}}],
+            }
+        )
+
+    reply = _tool_client(handler).chat_tools([{"role": "user", "content": "hi"}], TOOLS)
+    assert seen["tools"] == TOOLS and seen["tool_choice"] == "auto"
+    assert seen["messages"] == [{"role": "user", "content": "hi"}]
+    assert reply["content"] == ""
+    assert reply["tool_calls"] == [{"id": "c1", "name": "list_files", "arguments": "{}"}]
+
+
+def test_chat_tools_merges_the_clients_default_body():
+    seen = {}
+
+    def handler(request):
+        seen.update(json.loads(request.content))
+        return _tool_reply({"content": "done"})
+
+    client = LlamaClient(
+        "http://x",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        default_body={"chat_template_kwargs": {"enable_thinking": False}},
+    )
+    reply = client.chat_tools([], TOOLS)
+    assert seen["chat_template_kwargs"] == {"enable_thinking": False}
+    assert reply == {"content": "done", "tool_calls": []}
+
+
+@pytest.mark.parametrize("status,body", [(400, "tools param requires --jinja flag"), (500, "this template does not support Tools")])
+def test_chat_tools_unsupported_server(status, body):
+    with pytest.raises(ToolsUnsupported):
+        _tool_client(lambda request: httpx.Response(status, text=body)).chat_tools([], TOOLS)
+
+
+def test_chat_tools_passes_other_server_errors_on():
+    with pytest.raises(httpx.HTTPStatusError):
+        _tool_client(lambda request: httpx.Response(503, text="busy")).chat_tools([], TOOLS)
+
+
+def test_tool_call_left_in_text_is_unsupported():
+    with pytest.raises(ToolsUnsupported):
+        _tool_client(lambda request: _tool_reply({"content": '<tool_call>{"name": "list_files"}</tool_call>'})).chat_tools([], TOOLS)
