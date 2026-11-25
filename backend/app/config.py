@@ -39,6 +39,13 @@ class Settings(BaseSettings):
     # Let the model decide what a message needs (answer, keyword lookup, comparison, chat) and suggest a
     # full report, a spreadsheet or an edit for the user to confirm. Off: rules decide, as before.
     smart_routing: bool = True
+    # The file agent: requests to make or change something ("make a excel of John Smith") are understood and
+    # carried out with tools (app/agent). Off: they are suggested with a button, as before.
+    file_agent: bool = True
+    # Let a reasoning model think between the agent's steps. Off: each step starts sooner.
+    agent_thinking: bool = False
+    # The longest prompt (in characters) the agent sends; older tool results are shortened first.
+    agent_context_chars: int = 60000
     llama_vision_model: str = "local"
     llama_embed_model: str = "local"
 
