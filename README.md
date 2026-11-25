@@ -406,3 +406,20 @@ both the API and the dashboard from one container.
 
 See `docker-compose.yml` for the full planned service topology (llama.cpp
 GPU services are commented out until models exist).
+
+## File agent
+
+Ask for what you want in plain words: "make a excel of John Smith", "pull the tables from this pdf into
+excel", "now as csv", "add the phone number". Docent finds the documents, chooses the columns, builds the
+file, checks every number, date, id, email and phone against its document, and shows it for download. A value
+that isn't in the document is left empty and named. It asks at most one question, and shows a plan first when
+more than 20 documents have to be read (`REPORT_CONFIRM_ABOVE`).
+
+It needs a chat model with tool calls, served by `llama-server --jinja`. Without them a simpler planner is
+used. `FILE_AGENT=false` brings back the suggestion buttons.
+
+To try it against your own models (it makes real files and deletes the chats it made):
+
+```bash
+docker compose exec api python -m app.evaluation.agent_eval --folder <folder> --person "<somebody in it>"
+```
