@@ -5,6 +5,7 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -435,15 +436,19 @@ def cancel_report_job(job_id: str, session: Session = Depends(get_session)) -> d
 logger = logging.getLogger(__name__)
 
 
-def _summarize_later(session: Session, conversation_id: str) -> None:
-    """Asks a worker to fold the chat's older turns into its summary. Never an error for the user: without
-    it, the next reply is only written with fewer old turns."""
+def _summarize_later(conversation_id: str) -> None:
+    """Asks a worker to fold the chat's older turns into its summary. Runs after the reply was sent, so a
+    slow broker never holds it open. Never an error for the user: without it, the next reply is only written
+    with fewer old turns."""
     if not conversation_id:
         return
     try:
         from app.conversation.context import summary_due
+        from app.db import SessionLocal
 
-        if summary_due(session, conversation_id):
+        with SessionLocal() as session:
+            due = summary_due(session, conversation_id)
+        if due:
             from app.tasks.conversation import refresh
 
             refresh.apply_async(args=[conversation_id], queue="correlate", retry=False)
@@ -878,9 +883,12 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
         note_files(session, payload.conversation_id, payload.file_ids)
         link_exports(session, export_ids, history_id)
         yield f"event: done\ndata: {json.dumps({'history_id': history_id})}\n\n"
-        _summarize_later(session, payload.conversation_id)
 
-    return StreamingResponse(event_source(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_source(),
+        media_type="text/event-stream",
+        background=BackgroundTask(_summarize_later, payload.conversation_id),
+    )
 
 
 class CompareRequest(QuestionRequest):

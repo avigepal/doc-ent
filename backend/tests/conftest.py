@@ -8,3 +8,5 @@ def _chat_model_is_available(monkeypatch):
     import app.main as main
 
     monkeypatch.setattr(main, "_text_model_problem", lambda: None)
+    # after a reply, /query/stream asks a worker for a summary: no test may reach a real database or broker
+    monkeypatch.setattr(main, "_summarize_later", lambda *args: None)

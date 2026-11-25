@@ -239,3 +239,19 @@ def test_a_question_in_a_chat_that_chose_its_documents_is_searched_in_them(chat)
     assert chat.searched == ["who is John Smith?"] and actions(events) == ["search"]
     assert chat.client.record_query.call_args.kwargs["folders"] == ["HR"]
     assert chat.client.record_query.call_args.kwargs["chat_only"] is False
+
+
+def test_the_summary_is_queued_only_after_the_reply_has_been_sent(chat, monkeypatch):
+    order = []
+    monkeypatch.setattr(main, "_summarize_later", lambda conversation_id: order.append(("summary", conversation_id)))
+    monkeypatch.setattr(main.StreamingResponse, "stream_response", _noting(main.StreamingResponse.stream_response, order))
+    chat.post(question="make a excel", folders=["x"], conversation_id="c")
+    assert order == [("sent", None), ("summary", "c")]
+
+
+def _noting(original, order):
+    async def stream_response(self, send):
+        await original(self, send)
+        order.append(("sent", None))
+
+    return stream_response
