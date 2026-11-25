@@ -167,6 +167,11 @@ def test_a_file_already_made_counts_even_if_the_loop_breaks(run):
     assert outcome.kind == "done" and outcome.text.startswith("I built")
 
 
+def test_a_file_already_made_is_reported_even_if_the_server_goes_away(run):
+    outcome, _ = drive(run, Model(use(BUILD), httpx.RemoteProtocolError("gone")))
+    assert outcome.kind == "done" and outcome.text.startswith("I built")
+
+
 def test_old_results_shrink_when_the_prompt_is_full(run, monkeypatch):
     monkeypatch.setattr(loop.settings, "agent_context_chars", 12_000)
 

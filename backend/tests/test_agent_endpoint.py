@@ -228,3 +228,14 @@ def test_a_question_the_agent_works_out_is_searched_in_its_scope(chat, monkeypat
     events = chat.post(question="make a excel of John", chat_only=True)
     assert seen["query_text"] == "What did John earn?" and seen["folders"] == ["HR"] and seen["file_ids"] is None
     assert text(events) == NOT_FOUND_MESSAGE
+
+
+def test_a_question_in_a_chat_that_chose_its_documents_is_searched_in_them(chat):
+    chat.chunks = [RetrievedChunk("a.pdf", "", "text", 0.9)]
+    chat.post(question="who is John Smith?", chat_only=True, conversation_id="c")
+    assert chat.searched == []  # nothing was chosen: a direct chat, as before
+    chat.state = ChatState("c", scope={"folders": ["HR"]})
+    events = chat.post(question="who is John Smith?", chat_only=True, conversation_id="c")
+    assert chat.searched == ["who is John Smith?"] and actions(events) == ["search"]
+    assert chat.client.record_query.call_args.kwargs["folders"] == ["HR"]
+    assert chat.client.record_query.call_args.kwargs["chat_only"] is False

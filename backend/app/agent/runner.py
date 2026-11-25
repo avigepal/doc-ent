@@ -163,8 +163,6 @@ def agent_stream(
             answered = f"You asked: {pending['question']}\nThe user answered: {question}"
     elif plan is not None:
         request = plan["request"]
-    if state.pending is not None:
-        save_state(session, chat, pending=None)
 
     scope = resolve_scope(session, payload, state, _raw_dir)
     if scope is None:
@@ -202,6 +200,9 @@ def agent_stream(
         if outcome.kind == "failed":
             outcome = yield from run_fallback(run, context, outcome.steps)
 
+    # only now: a task that broke or was stopped can be answered or confirmed again
+    if state.pending is not None:
+        save_state(session, chat, pending=None)
     if run.files and run.last_task:
         last = run.files[-1]
         save_state(session, chat, last_task={**run.last_task, "id": last["id"], "name": last["name"]})

@@ -2,7 +2,9 @@ import { ChevronDown, ChevronRight, CornerDownRight, Download, FileText, FileEdi
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { button, buttonSecondary, card, errorText, label, muted } from "../ui";
-import type { ActionOffer, CrossDocFindings, FileChange, GeneratedFile, RelationGraph, StatisticalFindings } from "../api/client";
+import type { ActionOffer, AgentStep, CrossDocFindings, FileChange, GeneratedFile, RelationGraph, StatisticalFindings } from "../api/client";
+import { AgentChoices } from "./AgentChoices";
+import { AgentSteps } from "./AgentSteps";
 import { useViewer } from "./DocumentViewer";
 import { Markdown } from "./Markdown";
 import { RelationChart } from "./RelationChart";
@@ -17,6 +19,7 @@ export interface ResultCardData {
   statistical: StatisticalFindings | null;
   graph?: RelationGraph | null;
   files?: GeneratedFile[];
+  steps?: AgentStep[];
 }
 
 /** Small badge saying how a reply was made, so a keyword lookup (matched in the
@@ -70,6 +73,23 @@ export function AnswerBadge({
       text = "File edit";
       title = "The AI model edited an attached file.";
       Icon = FileEdit;
+      break;
+    case "task":
+      text = "File agent";
+      title = "The AI model worked through your documents step by step. Values in a file it made were checked against their source.";
+      Icon = FileText;
+      break;
+    case "task_plan":
+      text = "Plan · nothing started yet";
+      title = "This reads many documents. Nothing runs until you press the button below.";
+      Icon = FileText;
+      tone = "border-[var(--line)] text-[var(--ink-soft)]";
+      break;
+    case "task_question":
+      text = "Question for you";
+      title = "The answer changes what is made. Choose one, or type your own.";
+      Icon = MessageSquare;
+      tone = "border-[var(--line)] text-[var(--ink-soft)]";
       break;
     case "suggest":
       text = "Suggestion · nothing started yet";
@@ -396,6 +416,9 @@ export function ResultCard({
   offer,
   onAcceptOffer,
   offerDisabled = false,
+  choices,
+  choicesDisabled = false,
+  onChoose,
   suggestions,
   suggesting = false,
   suggestionsDisabled = false,
@@ -419,6 +442,10 @@ export function ResultCard({
   onAcceptOffer?: () => void;
   /** Greys the offer's button out while something else is being answered. */
   offerDisabled?: boolean;
+  /** Answers the file agent offers to its question (only shown when `onChoose` is given). */
+  choices?: string[];
+  choicesDisabled?: boolean;
+  onChoose?: (choice: string) => void;
   actions?: React.ReactNode;
   /** How the backend produced this reply (see AnswerBadge). */
   route?: string;
@@ -484,10 +511,13 @@ export function ResultCard({
         <p className={label}>{route === "keyword" ? "Matches" : "Answer"}</p>
         <AnswerBadge route={route} chatOnly={chatOnly} grounded={result.grounded} sourceCount={sourceCount} />
       </div>
-      {!chatOnly && !result.grounded && !pending && !failure && route !== "suggest" && (
+      {!chatOnly && !result.grounded && !pending && !failure && route !== "suggest" && !route?.startsWith("task") && (
         <p className={`font-mono mt-1 text-[11px] ${muted}`}>
           No matching document was found for this question.
         </p>
+      )}
+      {result.steps && result.steps.length > 0 && (
+        <AgentSteps steps={result.steps} pending={pending && !result.answer} />
       )}
       {result.answer ? (
         <div className="mt-2">
@@ -537,6 +567,9 @@ export function ResultCard({
           </button>
           <span className={`text-[12px] ${muted}`}>or rephrase your message for a normal answer</span>
         </div>
+      )}
+      {choices && onChoose && !pending && (
+        <AgentChoices choices={choices} disabled={choicesDisabled} onChoose={onChoose} />
       )}
       {stopped && result.answer && (
         <p className={`font-mono mt-2 text-[11px] ${muted}`}>Stopped — this reply is incomplete and isn’t saved to History.</p>

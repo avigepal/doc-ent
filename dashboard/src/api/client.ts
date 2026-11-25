@@ -249,7 +249,8 @@ export const api = {
       // "report": read every document in scope and write a full report, whatever the message says
       // "report_confirmed": a report over a big folder after the user saw the plan and pressed "Read them all"
       // "spreadsheet": read every document in scope for the rows the message asks for and build an .xlsx
-      mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed";
+      // "task_confirmed": the file agent's plan for many documents, after the user pressed "Build it"
+      mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed" | "task_confirmed";
       // the Spreadsheet toggle's options: columns used exactly as typed, and what a row is
       sheet?: { columns: string[]; rows?: "document" | "item" };
     } = {},
@@ -266,6 +267,10 @@ export const api = {
       onRoute?: (route: { action: string; label: string }) => void;
       onStatus?: (text: string) => void;
       onFile?: (file: GeneratedFile) => void;
+      // the file agent started, finished or gave up on a step
+      onStep?: (step: AgentStep) => void;
+      // the file agent asks a question; the choices it offers as answers (may be none)
+      onChoices?: (asked: { question: string; choices: string[] }) => void;
       // an action offered for the user to start (see ActionOffer)
       onOffer?: (offer: ActionOffer) => void;
       // a report over a big folder is running in a worker; it keeps going if the tab is closed
@@ -293,8 +298,10 @@ export const api = {
         conversation_id: options.conversationId ?? "",
         file_ids: options.fileIds?.length ? options.fileIds : null,
         before_history_id: options.beforeHistoryId ?? null,
-        mode: options.mode === "report_confirmed" ? "report" : (options.mode ?? null),
+        mode:
+          options.mode === "report_confirmed" ? "report" : options.mode === "task_confirmed" ? null : (options.mode ?? null),
         confirm_report: options.mode === "report_confirmed",
+        confirm_task: options.mode === "task_confirmed",
         sheet_columns: options.sheet?.columns.length ? options.sheet.columns : null,
         sheet_rows: options.sheet?.rows ?? null,
       }),
@@ -338,6 +345,8 @@ export const api = {
         else if (eventName === "route") handlers.onRoute?.(data);
         else if (eventName === "status") handlers.onStatus?.(data.text);
         else if (eventName === "file") handlers.onFile?.(data);
+        else if (eventName === "step") handlers.onStep?.(data);
+        else if (eventName === "choices") handlers.onChoices?.(data);
         else if (eventName === "suggestion") handlers.onOffer?.(data);
         else if (eventName === "job") handlers.onJob?.(data.job_id);
         else if (eventName === "done") handlers.onDone?.(data.history_id);
@@ -677,6 +686,13 @@ export interface ActionOffer {
   rows: "document" | "item" | null;
 }
 
+/** One thing the file agent did while answering. */
+export interface AgentStep {
+  id: number;
+  text: string;
+  state: "running" | "done" | "failed";
+}
+
 export interface GeneratedFile {
   id: number;
   name: string;
@@ -755,6 +771,7 @@ export interface QueryResult {
   graph?: RelationGraph | null;
   files?: GeneratedFile[];
   history_id?: number;
+  steps?: AgentStep[];
   /** Related questions offered under the answer. */
   suggestions?: string[];
 }
@@ -871,6 +888,7 @@ export interface FileSections {
 }
 
 export interface QueryHistoryDetail extends QueryHistorySummary {
+  steps?: AgentStep[];
   files?: GeneratedFile[];
   suggestions?: string[];
   answer: string;

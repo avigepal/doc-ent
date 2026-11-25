@@ -475,6 +475,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
     from app.agent import runner as agent_runner
     from app.agent.intent import is_question, is_work_request, mentions_files, output_format_named
     from app.agent.runner import TABLE_FORMATS, pending_answer
+    from app.agent.scope import resolve_scope
     from app.conversation.context import conversation_context
     from app.conversation.state import load_state, note_files, save_state
     from app.editing.service import edit_events, need_file_events
@@ -498,6 +499,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
             raise ModelUnavailable(problem)
 
     def event_source():
+        nonlocal payload
         answer_parts: list[str] = []
         meta = {"sources": [], "grounded": False}
         extra = {"cross_doc": None, "statistical": None, "graph": None}
@@ -533,8 +535,8 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
             query: str,
             source: str,
             compare: bool = False,
-            folders: list[str] = payload.folders,
-            file_ids: list[int] | None = payload.file_ids,
+            folders: list[str] | None = None,
+            file_ids: list[int] | None = None,
         ):
             """The normal answer: search with the standalone version of the question, so a follow-up like
             "more about this" retrieves what it refers to."""
@@ -606,6 +608,17 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
             to_agent = agent_on and payload.confirm_task
             if agent_on and not to_agent and not _is_quoted(question):
                 state = load_state(session, payload.conversation_id)
+                if payload.chat_only and (state.scope or state.file_ids):
+                    # nothing is selected, but this chat already has its documents: they are what it is about
+                    kept = resolve_scope(session, payload, state, _raw_dir)
+                    if kept is not None:
+                        payload = payload.model_copy(
+                            update={
+                                "chat_only": False,
+                                "folders": list(kept.folders),
+                                "file_ids": list(kept.file_ids) or None,
+                            }
+                        )
                 if not payload.before_history_id and isinstance(state.pending, dict):
                     pending = pending_answer(state, question)
                     if pending is None and state.pending.get("kind") != "plan":
@@ -616,9 +629,7 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
             followup = None if (forced or to_agent or table_file) else _report_followup(session, payload)
             if agent_on and not to_agent and followup is None and not _is_quoted(question):
                 # with nothing selected, only a request that is about files is work; the rest is chat
-                about_files = not payload.chat_only or bool(
-                    output_format_named(question) or mentions_files(question) or state.scope or state.file_ids
-                )
+                about_files = not payload.chat_only or bool(output_format_named(question) or mentions_files(question))
                 to_agent = (
                     about_files and is_work_request(question) and (table_file or not looks_like_report(question))
                 )
@@ -804,7 +815,11 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
                     events = suggestion_events(question, decision.suggestion)
                 else:
                     events = search_events(
-                        decision.query, "message", compare=forced_correlate or decision.action == "compare"
+                        decision.query,
+                        "message",
+                        compare=forced_correlate or decision.action == "compare",
+                        folders=payload.folders,
+                        file_ids=payload.file_ids,
                     )
 
             for evt in events:

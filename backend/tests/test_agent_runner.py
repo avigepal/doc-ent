@@ -327,3 +327,21 @@ def test_stopping_mid_build_records_nothing(world, monkeypatch):
     generator.close()
     assert reads == [0, 1] and world.exports == []
     assert not [p for p in (Path(settings.data_dir) / "outputs").rglob("*") if p.is_file()]
+
+
+def test_a_task_that_breaks_can_be_answered_again(world):
+    import httpx
+
+    pending = {"kind": "scope", "request": "make a excel of John", "choices": ["HR"]}
+    world.state.pending = pending
+
+    def broken(run):
+        raise httpx.ConnectError("down")
+
+    world.outcomes = [broken]
+    with pytest.raises(httpx.ConnectError):
+        list(stream(world, "HR", pending=pending, chat_only=True))
+    assert world.state.pending == pending
+    world.outcomes = [Outcome("done", "ok")]
+    list(stream(world, "HR", pending=pending, chat_only=True))
+    assert world.state.pending is None

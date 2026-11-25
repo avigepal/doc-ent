@@ -291,6 +291,7 @@ function historyDetailToEntry(
       files: d.files ?? [],
       history_id: d.id,
       suggestions: d.suggestions ?? [],
+      steps: d.steps ?? [],
     },
     chatOnly: d.chat_only,
     folders: d.filter_folders,
@@ -338,6 +339,8 @@ export function Ask() {
       offer?: ActionOffer;
       /** The offer was started (its button is then hidden). */
       offerTaken?: boolean;
+      /** Answers offered to the file agent's question. */
+      choices?: string[];
       /** Related questions for this answer are being thought of. */
       suggesting?: boolean;
     }[]
@@ -591,7 +594,7 @@ export function Ask() {
     chatOnly: boolean,
     fileIds: number[] = [],
     beforeHistoryId?: number,
-    mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed",
+    mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed" | "task_confirmed",
     sheet?: SheetOptions,
   ) => {
     const controller = new AbortController();
@@ -622,7 +625,7 @@ export function Ask() {
     fileIds: number[],
     beforeHistoryId: number | undefined,
     signal: AbortSignal,
-    mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed",
+    mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed" | "task_confirmed",
     sheet?: SheetOptions,
   ) => {
     // what the finished reply turned out to be, for the related questions asked for afterwards
@@ -674,6 +677,21 @@ export function Ask() {
         onJob: (jobId) => {
           jobIdRef.current = jobId;
         },
+        // the file agent's progress: a step is updated in place when it ends
+        onStep: (step) =>
+          setThread((prev) =>
+            prev.map((t) => {
+              if (t.id !== entryId) return t;
+              const steps = t.result.steps ?? [];
+              const known = steps.some((s) => s.id === step.id);
+              return {
+                ...t,
+                result: { ...t.result, steps: known ? steps.map((s) => (s.id === step.id ? step : s)) : [...steps, step] },
+              };
+            }),
+          ),
+        onChoices: (asked) =>
+          setThread((prev) => prev.map((t) => (t.id === entryId ? { ...t, choices: asked.choices } : t))),
         // a file the assistant created: show its card and save it right away
         onFile: (file) => {
           setThread((prev) =>
@@ -761,7 +779,7 @@ export function Ask() {
     folders: string[],
     chatOnly: boolean,
     fileIds: number[],
-    mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed",
+    mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed" | "task_confirmed",
     sheet?: SheetOptions,
   ) => {
     const entryId = crypto.randomUUID();
@@ -907,7 +925,7 @@ export function Ask() {
     setThread((prev) =>
       prev.map((t) =>
         t.id === entryId
-          ? { ...t, statusText: undefined, route: undefined, stopped: false, failure: undefined, offer: undefined, suggesting: false, result: { ...t.result, answer: "", sources: [], grounded: false, cross_doc: null, statistical: null, files: [], suggestions: [] } }
+          ? { ...t, statusText: undefined, route: undefined, stopped: false, failure: undefined, offer: undefined, choices: undefined, suggesting: false, result: { ...t.result, answer: "", sources: [], grounded: false, cross_doc: null, statistical: null, files: [], steps: [], suggestions: [] } }
           : t,
       ),
     );
@@ -928,7 +946,9 @@ export function Ask() {
           ? "report_confirmed"
           : entry.route === "edit"
             ? "edit"
-            : undefined;
+            : entry.route === "task_plan"
+              ? "task_confirmed"
+              : undefined;
       await streamInto(entryId, entry.result.question, entry.folders, entry.chatOnly, fileIds, entry.result.history_id, mode);
     } catch (err) {
       setError(err instanceof ApiError ? `${err.status}: ${err.message}` : String(err));
@@ -1144,6 +1164,10 @@ export function Ask() {
                 offer={entry.offerTaken ? undefined : entry.offer}
                 onAcceptOffer={() => acceptOffer(entry.id)}
                 offerDisabled={busy}
+                // only the newest question can be answered
+                choices={index === thread.length - 1 ? entry.choices : undefined}
+                choicesDisabled={busy}
+                onChoose={(choice) => askInSameScope(entry.id, choice)}
                 // related questions only under the newest answer: older ones are stale noise
                 suggestions={index === thread.length - 1 ? entry.result.suggestions : undefined}
                 suggesting={index === thread.length - 1 && !!entry.suggesting}
@@ -1161,6 +1185,16 @@ export function Ask() {
                         className={`${buttonSecondary} inline-flex items-center gap-1.5`}
                       >
                         <ScrollText size={12} /> Read them all
+                      </button>
+                    )}
+                    {entry.route === "task_plan" && index === thread.length - 1 && (
+                      <button
+                        title="Read these documents and build the file"
+                        onClick={() => handleRegenerate(entry.id)}
+                        disabled={busy}
+                        className={`${buttonSecondary} inline-flex items-center gap-1.5`}
+                      >
+                        <Table2 size={12} /> Build it
                       </button>
                     )}
                     {entry.route === "keyword" && (

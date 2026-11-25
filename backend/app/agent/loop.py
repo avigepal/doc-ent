@@ -121,6 +121,11 @@ def run_loop(run: AgentRun, context: str, wants_file: bool) -> Iterator[StreamEv
             )
         except (ToolsUnsupported, httpx.HTTPStatusError, httpx.ReadTimeout) as exc:
             return stop(f"{type(exc).__name__}: {exc}")
+        except httpx.TransportError:
+            # the server is gone: said as such, unless there is a file to show for the work so far
+            if run.files:
+                return finished(run, steps)
+            raise
 
         calls = reply["tool_calls"]
         words = _THINK.sub("", reply["content"]).strip()
