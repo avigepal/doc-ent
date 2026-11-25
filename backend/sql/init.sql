@@ -82,7 +82,21 @@ CREATE TABLE IF NOT EXISTS query_history (
     attached_filenames JSONB NOT NULL DEFAULT '[]'::jsonb,
     chat_only BOOLEAN NOT NULL DEFAULT FALSE,
     conversation_id TEXT NOT NULL DEFAULT '',
+    file_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    steps JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- what the server remembers about a chat (app/conversation/state.py)
+CREATE TABLE IF NOT EXISTS conversation_state (
+    conversation_id    TEXT PRIMARY KEY,
+    file_ids           JSONB NOT NULL DEFAULT '[]'::jsonb,
+    summary            TEXT NOT NULL DEFAULT '',
+    summary_through_id BIGINT NOT NULL DEFAULT 0,
+    pending            JSONB,
+    scope              JSONB,
+    last_task          JSONB,
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS conversation_pins (

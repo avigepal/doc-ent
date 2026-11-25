@@ -180,6 +180,11 @@ class QueryHistoryRecord(Base):
     # added after the reply is finished, so NULL until then.
     suggestions: Mapped[list | None] = mapped_column(JSONB, nullable=True)
 
+    # The files attached when the message was sent.
+    file_ids: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    # What the file agent did ([{id, text, state}]), so a restored chat can show it; NULL for other replies.
+    steps: Mapped[list | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
@@ -192,6 +197,23 @@ class ConversationPin(Base):
 
     conversation_id: Mapped[str] = mapped_column(Text, primary_key=True)
     pinned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ConversationStateRecord(Base):
+    """What the server remembers about a chat: its files, a summary of its older turns
+    (`summary_through_id` is the newest turn in it), a question the agent is waiting on (`pending`), the
+    documents the user chose when asked (`scope`) and the last file it built (`last_task`)."""
+
+    __tablename__ = "conversation_state"
+
+    conversation_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    file_ids: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    summary_through_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    pending: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    scope: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    last_task: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
 
 class ExportHistoryRecord(Base):

@@ -100,6 +100,22 @@ _STATEMENTS = [
     "ALTER TABLE query_history ADD COLUMN IF NOT EXISTS suggestions JSONB",
     # The relation chart (who is linked to whom in the emails), restored with the answer after a reload.
     "ALTER TABLE query_history ADD COLUMN IF NOT EXISTS graph JSONB",
+    # The files attached when a message was sent, and the steps the file agent took to answer it.
+    "ALTER TABLE query_history ADD COLUMN IF NOT EXISTS file_ids JSONB NOT NULL DEFAULT '[]'::jsonb",
+    "ALTER TABLE query_history ADD COLUMN IF NOT EXISTS steps JSONB",
+    # What the server remembers about a chat (app/conversation/state.py)
+    """
+    CREATE TABLE IF NOT EXISTS conversation_state (
+        conversation_id    TEXT PRIMARY KEY,
+        file_ids           JSONB NOT NULL DEFAULT '[]'::jsonb,
+        summary            TEXT NOT NULL DEFAULT '',
+        summary_through_id BIGINT NOT NULL DEFAULT 0,
+        pending            JSONB,
+        scope              JSONB,
+        last_task          JSONB,
+        updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_query_history_created_at ON query_history (created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_query_history_conversation_id ON query_history (conversation_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_export_history_created_at ON export_history (created_at DESC)",

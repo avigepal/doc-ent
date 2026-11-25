@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app.models import ConversationPin, ExportHistoryRecord, QueryHistoryRecord
+from app.models import ConversationPin, ConversationStateRecord, ExportHistoryRecord, QueryHistoryRecord
 
 
 def record_query(
@@ -28,6 +28,8 @@ def record_query(
     chat_only: bool = False,
     conversation_id: str = "",
     route: str = "",
+    file_ids: list[int] | None = None,
+    steps: list[dict] | None = None,
 ) -> int:
     """Stores a completed query result and returns the new row's id, which
     the endpoint hands back to the client so a later /export can link to
@@ -47,6 +49,8 @@ def record_query(
         chat_only=chat_only,
         conversation_id=conversation_id,
         route=route,
+        file_ids=file_ids or [],
+        steps=steps or None,
     )
     session.add(record)
     session.commit()
@@ -234,6 +238,7 @@ def delete_conversation(session: Session, conversation_id: str) -> int:
         delete(QueryHistoryRecord).where(QueryHistoryRecord.conversation_id == conversation_id)
     )
     session.execute(delete(ConversationPin).where(ConversationPin.conversation_id == conversation_id))
+    session.execute(delete(ConversationStateRecord).where(ConversationStateRecord.conversation_id == conversation_id))
     session.commit()
     return result.rowcount
 
@@ -246,6 +251,16 @@ def delete_query(session: Session, history_id: int) -> bool:
     record = session.get(QueryHistoryRecord, history_id)
     if record is None:
         return False
+    # a summary that may tell what this message said must not outlive it
+    session.execute(
+        update(ConversationStateRecord)
+        .where(
+            ConversationStateRecord.conversation_id == record.conversation_id,
+            ConversationStateRecord.summary_through_id >= record.id,
+        )
+        .values(summary="", summary_through_id=0)
+        .execution_options(synchronize_session="fetch")
+    )
     session.delete(record)
     session.commit()
     return True

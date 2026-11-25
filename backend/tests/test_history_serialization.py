@@ -90,3 +90,9 @@ def test_export_dict_never_exposes_the_server_filesystem_path():
     assert result["filename"] == "who-signed-the-lease"
     assert result["fmt"] == "pdf"
     assert result["size_bytes"] == 20480
+
+
+def test_detail_includes_the_steps_of_an_agent_turn():
+    steps = [{"id": 1, "text": "Looking", "state": "done"}]
+    assert query_record_to_detail(_query_record(steps=steps))["steps"] == steps
+    assert query_record_to_detail(_query_record(steps=None))["steps"] == []

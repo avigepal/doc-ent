@@ -66,6 +66,7 @@ def query_record_to_detail(record: Any, files: list[Any] | None = None) -> dict[
         "statistical": record.statistical,
         "graph": record.graph,
         "suggestions": getattr(record, "suggestions", None) or [],
+        "steps": getattr(record, "steps", None) or [],
         "files": [generated_file_to_dict(f) for f in files or []],
     }
 
