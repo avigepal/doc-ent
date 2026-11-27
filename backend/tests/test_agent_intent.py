@@ -20,6 +20,10 @@ WORK = [
     "is it possible to make an excel of vendors?", "list all invoices in an excel sheet", "send me an excel of sales",
     "what i need is an excel of vendors", "generate excel report", "create a new csv from sheet 2", "same thing in csv please",
     "fix the spelling in this file", "translate this document to Hindi", "compile all contacts into a spreadsheet",
+    # no verb, but "details of ..." ending in a format asks for that file
+    "details of x in xlsx", "all details about x in excel", "the details of John Smith in an excel file",
+    "full details of all vendors as csv", "everything about Acme in a spreadsheet", "data of all employees in excel please",
+    "info on x in pdf", "complete information about x in xlsx format",
 ]
 NOT_WORK = [
     "what is the seller name?", "Seller name", "how do I make an excel file?", "how to convert pdf to word",
@@ -34,6 +38,9 @@ NOT_WORK = [
     "i want to know the total", "show me what the csv says", "give me the details from a pdf", "list all names from an excel",
     "show the rows of a csv",
     "does the spreadsheet mention Acme?", "where is Acme mentioned", "show me the revenue", "can you explain this?",
+    # the file named is where the details are, not the result
+    "details of x in the excel file", "details of x in excel files", "details of x from the xlsx", "details of the excel",
+    "data in excel", "details of x in excel are wrong", "what are the details of x in excel",
 ]
 
 

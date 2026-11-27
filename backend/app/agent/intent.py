@@ -78,6 +78,15 @@ _FOLLOW_UP = _targets(r"^\W*(?:(?:the\s+)?same(?:\s+thing)?|it|this|that|these|t
 # "excel of John Smith", "a spreadsheet of all employees"
 _OPENS_WITH = _targets(r"^\W*(?:an?\s+)?(?:new\s+)?", r"(?:\s+(?:file|sheet|report|version|list))?\s+(?:of|for|from|with|containing)\b")
 
+# "details of x in xlsx", "all data about John in excel please": no verb, but details about something,
+# then a format the message ends on, ask for that file. "in the excel file" is where they are, not the result.
+_DETAILS = re.compile(
+    r"^\W*(?:(?:all|the|full|complete)\s+){0,2}(?:details?|data|info|information|everything|records?)\s+"
+    r"(?:of|about|for|on|regarding)\b",
+    re.IGNORECASE,
+)
+_ENDS_IN_FORMAT = _targets(r"\b(?:in|as|into)\s+(?:an?\s+)?", r"(?:\s+(?:file|sheet|format))?(?:\s+please)?\W*$")
+
 _FILES = re.compile(r"\b(?:these|those|all|attached|uploaded|my|the)\s+(?:\w+\s+)?(?:files|documents|docs|pdfs)\b", re.IGNORECASE)
 
 
@@ -113,6 +122,8 @@ def output_format_named(message: str) -> str | None:
     found = _first(_TO_FORMAT, text) or _first(_OPENS_WITH, text) or _first(_FOLLOW_UP, text)
     if found is None and _WANTS_RESULT.match(text):
         found = _first(_RESULT_FORMAT, text)
+    if found is None and _DETAILS.match(text):
+        found = _first(_ENDS_IN_FORMAT, text)
     return found
 
 
