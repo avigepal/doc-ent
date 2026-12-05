@@ -142,6 +142,22 @@ def parse_style(style) -> tuple[str, str]:
 _LIST_LINE = re.compile(r"^\s*[-*•]\s+(.*)$")
 
 
+def _fields_swapped(raw):
+    """Models mix up "text" and "items": a heading or paragraph given as items, a list given as text."""
+    if not isinstance(raw, dict):
+        return raw
+    kind, text, items = raw.get("type"), raw.get("text"), raw.get("items")
+    empty_text = not (isinstance(text, str) and text.strip()) and not isinstance(text, (int, float))
+    if kind in ("heading", "paragraph") and empty_text and isinstance(items, list) and items:
+        words = [str(i).strip() for i in items if isinstance(i, (str, int, float)) and str(i).strip()]
+        if words:
+            return {**raw, "text": (" " if kind == "heading" else chr(10)).join(words)}
+    if kind in ("bullets", "numbered") and not items and isinstance(text, str) and text.strip():
+        lines = [re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip() for line in text.split(chr(10))]
+        return {**raw, "items": [line for line in lines if line]}
+    return raw
+
+
 def _unpacked(raw) -> list:
     """A small model may put a whole list into one paragraph ("Plan, then - a, - b" on their own lines):
     it is split into the blocks it stands for."""
@@ -174,7 +190,7 @@ def parse_spec(args: dict) -> DocSpec:
     if len(raw_blocks) > MAX_BLOCKS:
         raise ValueError(f"At most {MAX_BLOCKS} blocks; this has {len(raw_blocks)}. Shorten it.")
     row_budget = [MAX_ROWS]
-    raw_blocks = [piece for raw in raw_blocks for piece in _unpacked(raw)]
+    raw_blocks = [piece for raw in raw_blocks for piece in _unpacked(_fields_swapped(raw))]
     blocks = tuple(_block(raw, i, row_budget) for i, raw in enumerate(raw_blocks))
     if fmt in ("xlsx", "csv") and not any(b.kind == "table" for b in blocks):
         raise ValueError("An xlsx or csv file holds tables. Add a 'table' block, or make a docx or pdf instead.")

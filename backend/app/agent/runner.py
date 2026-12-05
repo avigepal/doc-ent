@@ -30,7 +30,7 @@ from app.conversation.state import ChatState, load_state, save_state
 from app.history.store import record_export
 from app.models import ExportHistoryRecord
 from app.routing.router import ROUTE_LABELS
-from app.search.ask import NOT_FOUND_MESSAGE
+from app.search.ask import NOT_FOUND_MESSAGE, source_names
 from app.search.catalog import is_catalog_question
 from app.search.query import StreamEvent
 from app.search.report_runner import report_limits, report_stream
@@ -328,34 +328,69 @@ def _finish(
         )
     elif outcome.kind == "handover":
         yield _route("report", question)
-        yield from report_stream(session, _report_payload(payload, run))
+        events = report_stream(session, _report_payload(payload, run))
+        if getattr(payload, "mode", None) != "document":
+            yield from events
+        else:
+            # Make file is on: the report as a reply, then the same report as a file
+            yield from _with_file(session, chat, run, question, events)
     elif outcome.kind == "answer" and search_answer is not None:
         yield _route("search", data["question"])
         if getattr(payload, "mode", None) != "document":
             yield from search_answer(data["question"], run.scope)
         else:
             # Make file is on: the answer from the documents, then the same answer as a file
-            answer: list[str] = []
-            for event in search_answer(data["question"], run.scope):
-                if event.get("event") == "token":
-                    answer.append(str((event.get("data") or {}).get("text", "")))
-                yield event
-            yield from _answer_as_file(session, chat, run, question, "".join(answer))
+            yield from _with_file(session, chat, run, question, search_answer(data["question"], run.scope))
     else:
         yield from _reply(outcome.text)
 
 
-def answer_markdown(question: str, answer: str) -> tuple[str, str]:
-    """(title, markdown) for an answer saved as a file: the question as its title."""
-    title = " ".join(question.split()).rstrip(" ?.!")
-    title = (title[:80].rsplit(" ", 1)[0] if len(title) > 80 else title) or "Answer"
-    return title, f"# {title}" + chr(10) + chr(10) + safe_markdown(answer.strip())
+_CITATIONS = re.compile(r"[ \t]*(?:\[\d+(?:\s*,\s*\d+)*\]\s?)+(?<!\s)(?!\()")
 
 
-def _answer_as_file(session: Session, chat: str, run: AgentRun, question: str, answer: str) -> Iterator[StreamEvent]:
+def answer_markdown(question: str, answer: str, sources: list[str] = ()) -> tuple[str, str]:
+    """(title, markdown) for an answer saved as a file. Its own "# heading" is the title, else the question.
+    The [1] citation marks mean nothing outside the chat, so they go and the files are listed at the end."""
+    body = _CITATIONS.sub("", answer.strip())
+    first = body.split(chr(10), 1)[0]
+    if first.startswith("# "):
+        title, body = first[2:].strip(), body[len(first) :].strip()
+    else:
+        title = " ".join(question.split()).rstrip(" ?.!")
+        title = (title[:80].rsplit(" ", 1)[0] if len(title) > 80 else title) or "Answer"
+    text = f"# {title}" + chr(10) + chr(10) + safe_markdown(body)
+    if sources:
+        names = chr(10).join(f"- {name}" for name in source_names(list(sources)))
+        text += chr(10) + chr(10) + "## Sources" + chr(10) + chr(10) + names
+    return title, text
+
+
+def _with_file(
+    session: Session, chat: str, run: AgentRun, question: str, events: Iterator[StreamEvent]
+) -> Iterator[StreamEvent]:
+    """Passes an answer's or report's events on and, when it was written from documents, saves it as a file.
+    A plan, a question back or "nothing found" is not grounded and makes no file."""
+    answer: list[str] = []
+    sources: list[str] = []
+    grounded = False
+    for event in events:
+        data = event.get("data") or {}
+        if event.get("event") == "token":
+            answer.append(str(data.get("text", "")))
+        elif event.get("event") == "meta":
+            grounded = bool(data.get("grounded"))
+            sources = [s for s in data.get("sources") or [] if isinstance(s, str)]
+        yield event
+    if grounded:
+        yield from _answer_as_file(session, chat, run, question, "".join(answer), sources)
+
+
+def _answer_as_file(
+    session: Session, chat: str, run: AgentRun, question: str, answer: str, sources: list[str]
+) -> Iterator[StreamEvent]:
     if not answer.strip() or answer.strip() == NOT_FOUND_MESSAGE:
         return
-    title, markdown = answer_markdown(question, answer)
+    title, markdown = answer_markdown(question, answer, sources)
     out_dir = run.out_root / uuid.uuid4().hex
     fmt, path = save_markdown(markdown, out_dir, safe_filename(title), output_format_named(run.request))
     data = run.publish(Built(path=path, fmt=fmt, note="", source="the answer above"))

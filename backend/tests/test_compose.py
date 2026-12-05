@@ -313,9 +313,30 @@ def test_notes_to_check_are_listed_in_the_reply(tmp_path, monkeypatch):
 def test_an_answer_saved_as_a_file_takes_the_question_as_title():
     from app.agent.runner import answer_markdown
 
-    title, markdown = answer_markdown("What is the difference between the packs?", "Ultra needs 32 GB [1].")
+    title, markdown = answer_markdown("What is the difference between the packs?", "Ultra needs 32 GB [1].", ["/raw/packs.md"])
     assert title == "What is the difference between the packs"
-    assert markdown.startswith("# What is the difference") and "Ultra needs 32 GB [1]." in markdown
+    assert "Ultra needs 32 GB." in markdown and "[1]" not in markdown
+    assert markdown.rstrip().endswith("- packs.md")
+
+
+def test_a_report_with_its_own_title_keeps_it_and_loses_the_marks():
+    from app.agent.runner import answer_markdown
+
+    title, markdown = answer_markdown("make a guide", "# Quick Start" + chr(10) + chr(10) + "Docent searches files [1][2]. See [link](http://x) [1, 2].")
+    assert title == "Quick Start" and markdown.count("# Quick Start") == 1
+    assert "Docent searches files. See [link](http://x)." in markdown
+
+
+@pytest.mark.parametrize("grounded, made", [(True, 1), (False, 0)])
+def test_only_something_written_from_documents_becomes_a_file(tmp_path, monkeypatch, grounded, made):
+    import app.agent.runner as runner
+
+    saved = []
+    monkeypatch.setattr(runner, "_answer_as_file", lambda *a: saved.append(a) or iter(()))
+    events = [{"event": "meta", "data": {"sources": ["a.md"], "grounded": grounded}}, {"event": "token", "data": {"text": "x"}}]
+    assert list(runner._with_file(None, "c", None, "q", iter(events))) == events
+    assert len(saved) == made
+
 
 
 @pytest.mark.parametrize("named, suffix", [("xlsx", ".xlsx"), ("csv", ".csv"), ("pdf", ".pdf"), (None, ".docx")])

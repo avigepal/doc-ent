@@ -196,3 +196,15 @@ def test_a_csv_is_made_from_the_table_blocks(tmp_path):
     spec = parse_spec(spec_args(format="csv"))
     path = render(spec, tmp_path, "pay")
     assert path.suffix == ".csv" and "Item,Amount" in path.read_text(encoding="utf-8-sig")
+
+
+def test_text_and_items_given_the_wrong_way_round_are_understood():
+    spec = parse_spec(spec_args(blocks=[
+        {"type": "heading", "level": 1, "items": ["Quick start"]},
+        {"type": "paragraph", "items": ["First line", "Second line"]},
+        {"type": "bullets", "text": "- one" + chr(10) + "2. two"},
+    ]))
+    heading, paragraph, bullets = spec.blocks
+    assert heading.text == "Quick start"
+    assert "First line" in paragraph.text and "Second line" in paragraph.text
+    assert bullets.items == ("one", "two")
