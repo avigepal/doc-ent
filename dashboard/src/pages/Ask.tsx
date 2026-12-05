@@ -512,6 +512,11 @@ export function Ask() {
   useEffect(() => {
     uploadPollRef.current += 1;
     setUploadError(null);
+    // a mode belongs to the chat it was chosen in
+    setReportMode(false);
+    setEditMode(false);
+    setCorrelateMode(false);
+    setDocumentMode(false);
     if (!conversationId) {
       setAttachments([]);
       attachmentsRef.current = [];
@@ -884,7 +889,7 @@ export function Ask() {
     // With files attached, the question searches exactly those files.
     const fileIds = attachments.filter((a) => a.stage === "ready").map((a) => a.id);
     const chatOnly = fileIds.length === 0 && !scopeAll && selectedFolders.length === 0;
-    // the Full report toggle applies to this one message, then switches itself off
+    // the chosen mode stays on for the next messages until it is switched off (or the chat changes)
     const mode =
       documentMode
         ? "document"
@@ -895,10 +900,6 @@ export function Ask() {
             : correlateMode && hasDocuments
               ? "correlate"
               : undefined;
-    setReportMode(false);
-    setEditMode(false);
-    setCorrelateMode(false);
-    setDocumentMode(false);
     setQuestion("");
     await askNew(askedQuestion, selectedFolders, chatOnly, fileIds, mode);
   };

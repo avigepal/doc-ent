@@ -47,7 +47,8 @@ export function ModeToggle({
   disabledReason: string;
   onToggle: () => void;
 }) {
-  const active = on && !disabled;
+  // a chosen mode stays shown as chosen while it can't be clicked (a reply is running)
+  const active = on;
   const palette = TONE[tone];
   return (
     <button
@@ -57,8 +58,10 @@ export function ModeToggle({
       aria-pressed={active}
       aria-label={label}
       title={disabled ? disabledReason : help}
-      className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-md border px-3 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--index)] disabled:cursor-not-allowed disabled:border-[var(--line)] disabled:bg-[var(--surface)] disabled:text-[var(--ink-soft)] ${
-        active ? palette.on : palette.off
+      className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-md border px-3 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--index)] disabled:cursor-not-allowed ${
+        active
+          ? `${palette.on} disabled:opacity-80`
+          : `${palette.off} disabled:border-[var(--line)] disabled:bg-[var(--surface)] disabled:text-[var(--ink-soft)]`
       }`}
     >
       <Icon size={14} aria-hidden="true" className={active ? "text-[var(--surface)]" : palette.icon} />
