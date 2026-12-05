@@ -182,7 +182,7 @@ function ScopeBar({
 
 /** Why a file failed, and a nudge when one has sat in the queue too long —
  * the chips alone only truncate the reason into a tooltip. */
-function AttachmentNotes({ attachments }: { attachments: Attachment[] }) {
+function AttachmentNotes({ attachments, onRetry }: { attachments: Attachment[]; onRetry: (id: number) => void }) {
   const anyQueued = attachments.some((a) => a.stage === "queued");
   const now = useNow(anyQueued);
   const bad = attachments.filter((a) => a.stage === "failed" || a.stage === "unsupported");
@@ -193,8 +193,19 @@ function AttachmentNotes({ attachments }: { attachments: Attachment[] }) {
   return (
     <div className="mb-2 space-y-0.5 text-xs">
       {bad.map((a) => (
-        <p key={a.id} className={errorText}>
-          <span className="font-medium">{a.name}</span> — {a.detail ?? STAGE_LABEL[a.stage]}
+        <p key={a.id} className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${errorText}`}>
+          <span>
+            <span className="font-medium">{a.name}</span> — {a.detail ?? STAGE_LABEL[a.stage]}
+          </span>
+          {a.stage === "failed" && (
+            <button
+              type="button"
+              onClick={() => onRetry(a.id)}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--line-strong)] bg-[var(--surface)] px-2 py-0.5 font-sans text-[12px] font-medium text-[var(--ink)] transition-colors hover:border-[var(--ink)]"
+            >
+              <RefreshCw size={12} aria-hidden="true" /> Retry
+            </button>
+          )}
         </p>
       ))}
       {stuck && (
@@ -520,6 +531,22 @@ export function Ask() {
       poll.current += 1;
     };
   }, []);
+
+  // A failed upload is sent through conversion again (after the cause is fixed, such as a converter
+  // that was down); its chip goes back to "queued" and is followed like a new upload.
+  const retryAttachment = async (id: number) => {
+    setUploadError(null);
+    try {
+      await api.reprocessDocuments([id]);
+    } catch (err) {
+      setUploadError(err instanceof ApiError ? err.message : String(err));
+      return;
+    }
+    updateAttachments((prev) =>
+      prev.map((a) => (a.id === id ? { ...a, stage: "queued", detail: null, addedAt: Date.now() } : a)),
+    );
+    void followAttachments();
+  };
 
   const removeAttachment = (id: number) => {
     updateAttachments((prev) => prev.filter((a) => a.id !== id));
@@ -1304,7 +1331,7 @@ export function Ask() {
               trailing={null}
             />
           )}
-          {!dragging && <AttachmentNotes attachments={attachments} />}
+          {!dragging && <AttachmentNotes attachments={attachments} onRetry={retryAttachment} />}
           {uploadError && !dragging && <p className={`mb-2 text-xs ${errorText}`}>{uploadError}</p>}
 
           <form onSubmit={handleSubmit} className="relative flex items-end gap-3">

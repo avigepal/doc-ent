@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, Iterator
@@ -19,8 +20,10 @@ from app.agent.fallback import CANT_WORK_OUT_MESSAGE, run_fallback, user_message
 from app.agent.intent import carries_text, is_question, is_work_request, mentions_files, output_format_named
 from app.agent.loop import Outcome, begin_step, end_step, finished, run_loop
 from app.agent.scope import AgentScope, resolve_scope, scope_from_answer, scope_question
-from app.agent.tools import AgentRun, made_text, run_tool, write_from_message
+from app.agent.tools import AgentRun, made_text, run_tool, save_markdown, write_from_message
+from app.agent.compose import safe_markdown
 from app.agent.types import Built
+from app.export.adhoc import safe_filename
 from app.config import settings
 from app.conversation.context import conversation_context
 from app.conversation.state import ChatState, load_state, save_state
@@ -328,9 +331,38 @@ def _finish(
         yield from report_stream(session, _report_payload(payload, run))
     elif outcome.kind == "answer" and search_answer is not None:
         yield _route("search", data["question"])
-        yield from search_answer(data["question"], run.scope)
+        if getattr(payload, "mode", None) != "document":
+            yield from search_answer(data["question"], run.scope)
+        else:
+            # Make file is on: the answer from the documents, then the same answer as a file
+            answer: list[str] = []
+            for event in search_answer(data["question"], run.scope):
+                if event.get("event") == "token":
+                    answer.append(str((event.get("data") or {}).get("text", "")))
+                yield event
+            yield from _answer_as_file(session, chat, run, question, "".join(answer))
     else:
         yield from _reply(outcome.text)
+
+
+def answer_markdown(question: str, answer: str) -> tuple[str, str]:
+    """(title, markdown) for an answer saved as a file: the question as its title."""
+    title = " ".join(question.split()).rstrip(" ?.!")
+    title = (title[:80].rsplit(" ", 1)[0] if len(title) > 80 else title) or "Answer"
+    return title, f"# {title}" + chr(10) + chr(10) + safe_markdown(answer.strip())
+
+
+def _answer_as_file(session: Session, chat: str, run: AgentRun, question: str, answer: str) -> Iterator[StreamEvent]:
+    if not answer.strip() or answer.strip() == NOT_FOUND_MESSAGE:
+        return
+    title, markdown = answer_markdown(question, answer)
+    out_dir = run.out_root / uuid.uuid4().hex
+    fmt, path = save_markdown(markdown, out_dir, safe_filename(title), output_format_named(run.request))
+    data = run.publish(Built(path=path, fmt=fmt, note="", source="the answer above"))
+    yield {"event": "file", "data": data}
+    # so "add a line to it" changes this file next time
+    task = {"tool": "make_document", "args": {"format": fmt, "title": title, "text": markdown[:20_000]}}
+    save_state(session, chat, last_task={**task, "id": data["id"], "name": data["name"]})
 
 
 def _report_payload(payload, run: AgentRun) -> SimpleNamespace:

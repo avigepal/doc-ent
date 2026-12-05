@@ -18,6 +18,21 @@ TERMINAL_STAGES = ("ready", "failed", "unsupported")
 LatestJobs = dict[str, tuple[str, str | None]]
 
 
+_PLAIN_ERRORS = (
+    ("docling server unreachable", "The document converter (Docling) isn't reachable. Start it, then press Retry."),
+    ("image input is not supported", "The vision model can't read images. Use a model with vision, then press Retry."),
+    ("connection refused", "A model server isn't reachable. Start it, then press Retry."),
+    ("timed out", "The converter took too long. Press Retry, or try a smaller file."),
+    ("password", "The file is password-protected. Remove the password and upload it again."),
+)
+
+
+def plain_error(error: str) -> str:
+    """The reason a file failed, said for a person; the raw error when it is not a known one."""
+    lowered = error.lower()
+    return next((text for marker, text in _PLAIN_ERRORS if marker in lowered), error)
+
+
 def upload_stage(status: str, chunk_count: int, jobs: LatestJobs) -> tuple[str, str | None]:
     """(stage, detail) for one file."""
     if status == "unsupported":
@@ -26,7 +41,7 @@ def upload_stage(status: str, chunk_count: int, jobs: LatestJobs) -> tuple[str, 
     if status == "failed":
         for job_type, (state, error) in jobs.items():
             if job_type.startswith("convert") and state == "failed" and error:
-                return "failed", error
+                return "failed", plain_error(error)
         return "failed", "Processing failed."
 
     if status == "discovered":

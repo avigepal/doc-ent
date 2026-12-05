@@ -104,7 +104,7 @@ class Writer:
 def test_every_part_is_written_and_a_failed_part_keeps_its_original_text():
     llm = Writer(["Sales were 400.", RuntimeError("busy"), RuntimeError("busy"), "NONE"])
     sources = [Source("a.txt", "Sales 400, price 925"), Source("b.txt", "Original B 55"), Source("c.txt", "Menu")]
-    (markdown, parts, failed), events = drain(written_markdown("R", "sales", sources, [], llm))
+    (markdown, parts, failed, _), events = drain(written_markdown("R", "sales", sources, [], llm))
     assert (parts, failed) == (3, 1)
     assert len(events) == 3
     assert "Sales were 400." in markdown
@@ -276,7 +276,7 @@ def test_a_new_document_is_not_taken_for_a_change():
 
 def test_a_section_that_repeats_the_title_loses_that_heading():
     llm = Writer(["### Employee Pay Report" + chr(10) + chr(10) + "| Name | Pay |" + chr(10) + "|---|---|" + chr(10) + "| Asha | 52000 |"])
-    (markdown, _, _), _ = drain(written_markdown("Employee Pay Report", "pay", [Source("a.md", "Asha 52000")], [], llm))
+    (markdown, _, _, _), _ = drain(written_markdown("Employee Pay Report", "pay", [Source("a.md", "Asha 52000")], [], llm))
     assert markdown.count("Employee Pay Report") == 1 and "| Asha | 52000 |" in markdown
 
 
@@ -284,7 +284,7 @@ def test_a_heading_repeated_by_later_parts_of_a_file_is_given_once():
     part = "## Invoice Amounts" + chr(10) + chr(10) + "| Phase | Amount |"
     llm = Writer([part + chr(10) + "| 1 | 1037 |", part + chr(10) + "| 2 | 2037 |"])
     long = "a " * 5000
-    (markdown, parts, _), _ = drain(written_markdown("Contract", "amounts", [Source("c.md", long)], [], llm))
+    (markdown, parts, _, _), _ = drain(written_markdown("Contract", "amounts", [Source("c.md", long)], [], llm))
     assert parts == 2 and markdown.count("Invoice Amounts") == 1
     assert "| 1 | 1037 |" in markdown and "| 2 | 2037 |" in markdown
 
@@ -301,3 +301,36 @@ def test_a_report_title_comes_from_the_request(request_text, title):
     from app.agent.tools import title_from_request
 
     assert title_from_request(request_text) == title
+
+
+def test_notes_to_check_are_listed_in_the_reply(tmp_path, monkeypatch):
+    llm = Writer(["The total is given."])
+    run, made = make_run(tmp_path, monkeypatch, [(1, "/raw/1.txt", "Total 4821")], llm=llm)
+    result, _ = drain(run_tool(run, "write_from_files", {"title": "R", "format": "docx", "request": "all"}))
+    assert "**To check:**" in made[0].note and "1.txt" in made[0].note
+
+
+def test_an_answer_saved_as_a_file_takes_the_question_as_title():
+    from app.agent.runner import answer_markdown
+
+    title, markdown = answer_markdown("What is the difference between the packs?", "Ultra needs 32 GB [1].")
+    assert title == "What is the difference between the packs"
+    assert markdown.startswith("# What is the difference") and "Ultra needs 32 GB [1]." in markdown
+
+
+@pytest.mark.parametrize("named, suffix", [("xlsx", ".xlsx"), ("csv", ".csv"), ("pdf", ".pdf"), (None, ".docx")])
+def test_a_written_document_is_saved_in_the_format_asked_for(tmp_path, monkeypatch, named, suffix):
+    import app.agent.tools as tools_module
+
+    monkeypatch.setattr(tools_module, "write_file", lambda md, out, stem, fmt, font, accent: out / f"{stem}.{fmt}")
+    markdown = "# Budget" + chr(10) + chr(10) + "| Item | Cost |" + chr(10) + "|---|---|" + chr(10) + "| Pens | 120 |"
+    fmt, path = tools_module.save_markdown(markdown, tmp_path, "Budget", named)
+    assert path.suffix == suffix and fmt == suffix[1:]
+
+
+def test_a_spreadsheet_without_a_table_falls_back_to_word(tmp_path, monkeypatch):
+    import app.agent.tools as tools_module
+
+    monkeypatch.setattr(tools_module, "write_file", lambda md, out, stem, fmt, font, accent: out / f"{stem}.{fmt}")
+    fmt, path = tools_module.save_markdown("# Notes" + chr(10) + chr(10) + "No table here.", tmp_path, "Notes", "xlsx")
+    assert fmt == "docx"

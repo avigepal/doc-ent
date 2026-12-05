@@ -71,3 +71,11 @@ def test_enqueue_once_uses_default_routing_without_a_queue():
     task = _Task()
     queue_guard.enqueue_once(task, 4, ttl=60, client=_Redis())
     assert task.calls == [("delay", 4)]
+
+
+def test_a_known_failure_is_explained_plainly():
+    from app.ingestion.upload_status import plain_error, upload_stage
+
+    stage, detail = upload_stage("failed", 0, {"convert_fast": ("failed", "docling server unreachable at http://x:5001: refused")})
+    assert stage == "failed" and "Docling" in detail and "Retry" in detail
+    assert plain_error("something odd") == "something odd"

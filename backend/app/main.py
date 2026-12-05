@@ -1529,6 +1529,31 @@ def history_exports_endpoint(
     return {"exports": [export_record_to_dict(r) for r in records]}
 
 
+@app.get("/history/exports/{export_id}/preview", dependencies=[Depends(require_bearer_token)])
+def history_export_preview_endpoint(export_id: int, session: Session = Depends(get_session)):
+    """A made file as a safe HTML page, to look at before downloading (app/export/preview.py)."""
+    from fastapi.responses import HTMLResponse
+
+    from app.export.preview import CONTENT_SECURITY_POLICY, preview_html
+    from app.history.store import get_export
+
+    record = get_export(session, export_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="no such export")
+    path = Path(record.stored_path)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="the file is no longer on disk")
+    try:
+        html = preview_html(path, record.fmt or path.suffix.lstrip("."))
+    except ValueError as exc:
+        raise HTTPException(status_code=415, detail=str(exc))
+    except Exception:
+        logger.warning("preview of export %s failed", export_id, exc_info=True)
+        raise HTTPException(status_code=422, detail="this file couldn't be shown; download it instead")
+    headers = {"Content-Security-Policy": CONTENT_SECURITY_POLICY, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
+    return HTMLResponse(html, headers=headers)
+
+
 @app.get("/history/exports/{export_id}/download", dependencies=[Depends(require_bearer_token)])
 def history_export_download_endpoint(
     export_id: int, session: Session = Depends(get_session)

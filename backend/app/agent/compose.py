@@ -265,7 +265,7 @@ def _without_title(reply: str, title: str, seen: set[str] | None = None) -> str:
 def written_markdown(
     title: str, request: str, sources: Sequence[Source], unread: Sequence[str], llm
 ) -> Iterator[StreamEvent]:
-    """Yields status events; returns (markdown, parts read, parts that failed)."""
+    """Yields status events; returns (markdown, parts read, parts that failed, notes to check)."""
     split = [(source, split_parts(source.text)) for source in sources]
     total = sum(len(parts) for _, parts in split)
     done = failed = 0
@@ -300,7 +300,7 @@ def written_markdown(
         if source.note:
             notes.append(f"{source.name}: {source.note}")
     blocks.append(_coverage([s.name for s in sources], unread, notes))
-    return "\n\n".join(blocks), total, failed
+    return "\n\n".join(blocks), total, failed, notes
 
 
 # ---------- from the text in a message ----------
@@ -309,7 +309,8 @@ TEXT_SYSTEM_PROMPT = (
     "You write a document from the user's message. The message holds both what to do and the text to use. "
     "Follow the instructions (what to keep, what to remove, what to explain) and use only facts from the text. "
     "Keep names and numbers exactly as written.\n"
-    "Reply with the document only, in Markdown: one # title, then ## headings, paragraphs, lists and tables. "
+    "Reply with the document only, in Markdown: one # title, then ## headings, paragraphs, lists and tables "
+    "(rows of data always as a Markdown table). "
     "No remarks to the user."
 )
 TEXT_MAX_TOKENS = 6000

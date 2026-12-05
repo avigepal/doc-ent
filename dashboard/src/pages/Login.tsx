@@ -1,4 +1,4 @@
-import { Loader2 } from "lucide-react";
+import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "../api/client";
@@ -8,6 +8,7 @@ import { button, errorText, input } from "../ui";
 export function Login() {
   const [tokenInput, setTokenInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [shown, setShown] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { login } = useAuth();
   const navigate = useNavigate();
@@ -41,16 +42,29 @@ export function Login() {
         </h1>
 
         {/* The field has no visible label, so it carries one for screen readers. */}
-        <input
-          id="token"
-          type="password"
-          aria-label="Password"
-          placeholder="Enter the password"
-          value={tokenInput}
-          onChange={(e) => setTokenInput(e.target.value)}
-          autoFocus
-          className={`${input} mt-6 mb-4 w-full`}
-        />
+        <div className="relative mt-6 mb-4">
+          <input
+            id="token"
+            type={shown ? "text" : "password"}
+            aria-label="Password"
+            placeholder="Enter the password"
+            value={tokenInput}
+            onChange={(e) => setTokenInput(e.target.value)}
+            autoFocus
+            autoComplete="current-password"
+            className={`${input} w-full pr-10`}
+          />
+          <button
+            type="button"
+            onClick={() => setShown((v) => !v)}
+            aria-label={shown ? "Hide password" : "Show password"}
+            aria-pressed={shown}
+            title={shown ? "Hide password" : "Show password"}
+            className="absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center rounded-r-md text-[var(--ink-soft)] transition-colors hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--index)]"
+          >
+            {shown ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+          </button>
+        </div>
         {error && (
           <p role="alert" className={`mb-3 ${errorText}`}>
             {error}

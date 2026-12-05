@@ -190,3 +190,9 @@ def test_a_first_heading_that_repeats_the_title_is_not_shown_twice(tmp_path):
     document = Document(render(spec, tmp_path, "summary"))
     texts = [p.text for p in document.paragraphs if p.text.strip()]
     assert texts.count("Sales Summary") == 1
+
+
+def test_a_csv_is_made_from_the_table_blocks(tmp_path):
+    spec = parse_spec(spec_args(format="csv"))
+    path = render(spec, tmp_path, "pay")
+    assert path.suffix == ".csv" and "Item,Amount" in path.read_text(encoding="utf-8-sig")

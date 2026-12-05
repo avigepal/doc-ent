@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, CornerDownRight, Download, FileText, FileEdit, Library, Loader2, Mail, MessageSquare, ScrollText, Search, Sparkles, Table2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, CornerDownRight, Download, Eye, FileText, FileEdit, Library, Loader2, Mail, MessageSquare, ScrollText, Search, Sparkles, Table2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { button, buttonSecondary, card, errorText, label, muted } from "../ui";
@@ -6,6 +6,7 @@ import type { ActionOffer, AgentStep, CrossDocFindings, FileChange, GeneratedFil
 import { AgentChoices } from "./AgentChoices";
 import { AgentSteps } from "./AgentSteps";
 import { useViewer } from "./DocumentViewer";
+import { FilePreview } from "./FilePreview";
 import { Markdown } from "./Markdown";
 import { RelationChart } from "./RelationChart";
 import { CorrelationChart } from "./CorrelationChart";
@@ -237,9 +238,20 @@ function SourcesModal({
  * never just an empty frame. Before the sources arrive it is searching; after,
  * the model is reading them (a reasoning model can take a while before its
  * first word). */
+/** "Writing section 12 of 30 (a.md)" -> 12 and 30, for a progress bar. */
+function progressOf(text: string): { done: number; total: number } | null {
+  const match = text.match(/(\d+) of (\d+)/);
+  if (!match) return null;
+  const done = Number(match[1]);
+  const total = Number(match[2]);
+  return total > 1 && done <= total ? { done, total } : null;
+}
+
 function Thinking({ label: text }: { label: string }) {
+  const progress = progressOf(text);
   return (
-    <div role="status" aria-live="polite" className={`mt-3 flex items-center gap-2.5 text-[14px] ${muted}`}>
+    <div className="mt-3">
+    <div role="status" aria-live="polite" className={`flex items-center gap-2.5 text-[14px] ${muted}`}>
       <span className="flex items-center gap-1" aria-hidden="true">
         {[0, 1, 2].map((i) => (
           <span
@@ -250,6 +262,22 @@ function Thinking({ label: text }: { label: string }) {
         ))}
       </span>
       {text}
+    </div>
+    {progress && (
+      <div
+        role="progressbar"
+        aria-label="Progress"
+        aria-valuemin={0}
+        aria-valuemax={progress.total}
+        aria-valuenow={progress.done}
+        className="mt-2 h-1.5 w-full max-w-md overflow-hidden rounded-full bg-[var(--soft)]"
+      >
+        <div
+          className="h-full rounded-full bg-[var(--index)] transition-[width] duration-300 motion-reduce:transition-none"
+          style={{ width: `${Math.round((progress.done / progress.total) * 100)}%` }}
+        />
+      </div>
+    )}
     </div>
   );
 }
@@ -263,6 +291,8 @@ function formatSize(bytes: number): string {
 /** A file the assistant made. It is saved automatically as soon as it is
  * ready; the button is only there to save it again (or if the browser
  * blocked the automatic download). */
+const PREVIEWABLE = new Set(["docx", "xlsx", "pdf", "md", "txt", "csv", "json"]);
+
 function GeneratedFileCard({
   file,
   onDownload,
@@ -273,8 +303,10 @@ function GeneratedFileCard({
   /** Rebuilds the file with only these changes (their indices). Without it the list is read-only. */
   onReview?: (file: GeneratedFile, accepted: number[]) => Promise<void>;
 }) {
+  const [previewing, setPreviewing] = useState(false);
   return (
     <div className="rounded border border-[var(--line)] bg-[var(--index-soft)]">
+      {previewing && <FilePreview file={file} onClose={() => setPreviewing(false)} onDownload={onDownload} />}
       <div className="flex items-center gap-3 px-3 py-2.5">
       <FileText size={18} className="shrink-0 text-[var(--index)]" />
       <div className="min-w-0 flex-1">
@@ -285,6 +317,17 @@ function GeneratedFileCard({
           {formatSize(file.size_bytes)} · saved to your downloads{file.source ? ` · made from ${file.source}` : ""}
         </p>
       </div>
+      {PREVIEWABLE.has(file.fmt.toLowerCase()) && (
+        <button
+          type="button"
+          onClick={() => setPreviewing(true)}
+          title="Preview"
+          aria-label={`Preview ${file.name}`}
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-[var(--line-strong)] bg-[var(--surface)] px-2 py-1.5 text-[12px] font-medium text-[var(--ink)] transition-colors hover:border-[var(--index)] hover:text-[var(--index)]"
+        >
+          <Eye size={14} aria-hidden="true" /> Preview
+        </button>
+      )}
       {onDownload && (
         <button
           type="button"

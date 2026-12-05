@@ -56,7 +56,7 @@ from app.export.document_builder import (
     parse_style,
     render,
 )
-from app.export.tables import Table
+from app.export.tables import NoTablesError, Table, export_tables
 from app.models import ExportHistoryRecord, FileRecord, QueryHistoryRecord
 from app.search.query import StreamEvent
 from app.search.report import ReportLimits, format_section
@@ -666,6 +666,19 @@ def _compose_args(run: AgentRun, args: dict) -> tuple[str, str, str, str]:
     return title, fmt, style[0], style[1]
 
 
+MAX_CHECKS_SHOWN = 8
+
+
+def _check_list(notes: Sequence[str]) -> str:
+    """The coverage notes worth a look, as a list under the reply (the file has them all)."""
+    shown = [n for n in notes if "nothing relevant" not in n]
+    if not shown:
+        return ""
+    more = len(shown) - MAX_CHECKS_SHOWN
+    lines = [f"- {n}" for n in shown[:MAX_CHECKS_SHOWN]] + ([f"- and {more} more in the file's Coverage list"] if more > 0 else [])
+    return chr(10) + chr(10) + "**To check:**" + chr(10) + chr(10).join(lines)
+
+
 def _left_out_text(unread: Sequence[str]) -> str:
     return f" Not included (no readable text): {', '.join(unread[:10])}." if unread else ""
 
@@ -703,7 +716,7 @@ def _write_from_files(run: AgentRun, args: dict, out_dir: Path) -> Iterator[Stre
             f"({parts} sections), as a {fmt} file. This takes a while. Shall I start?"
         )
         return ToolResult(text, "plan", {"tool": "write_from_files", "args": args})
-    markdown, parts, failed = yield from written_markdown(title, request, sources, unread, run.llm)
+    markdown, parts, failed, to_check = yield from written_markdown(title, request, sources, unread, run.llm)
     if failed == parts:
         raise ToolProblem("The model could not write any section. Try again later.")
     path = write_file(markdown, out_dir, safe_filename(title), fmt, font, accent)
@@ -712,12 +725,27 @@ def _write_from_files(run: AgentRun, args: dict, out_dir: Path) -> Iterator[Stre
         "section. The coverage list at the end shows anything to check."
         + (f" {failed} parts could not be written, so their original text was copied in." if failed else "")
         + _left_out_text(unread)
+        + _check_list(to_check)
     )
     built = Built(path=path, fmt=fmt, note=note, source=f"{len(sources)} files")
     return (yield from _deliver(run, built, "write_from_files", args))
 
 
 KEPT_TEXT = 20_000  # of a made document, kept with the chat so that it can be changed
+
+
+def save_markdown(markdown: str, out_dir: Path, stem: str, named: str | None) -> tuple[str, Path]:
+    """(format, path) of a Markdown document saved as the file asked for: its tables for Excel or CSV
+    (a Word file when it has none), else Word or PDF."""
+    if named in ("xlsx", "csv"):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            path = export_tables(markdown, out_dir, stem, named)
+            return path.suffix.lstrip(".") or named, path
+        except NoTablesError:
+            pass
+    fmt = "pdf" if named == "pdf" else "docx"
+    return fmt, write_file(markdown, out_dir, stem, fmt, DEFAULT_FONT, DEFAULT_ACCENT)
 
 
 def made_text(args: dict) -> str:
@@ -745,8 +773,7 @@ def _from_text(run: AgentRun, args: dict, out_dir: Path) -> Iterator[StreamEvent
             raise ToolProblem("The model wrote nothing. Try again.")
         note = "Written from the text in your message. Check it against your text."
     named = output_format_named(run.request) or run.previous_format
-    fmt = "pdf" if named == "pdf" else "docx"
-    path = write_file(markdown, out_dir, safe_filename(title), fmt, DEFAULT_FONT, DEFAULT_ACCENT)
+    fmt, path = save_markdown(markdown, out_dir, safe_filename(title), named)
     built = Built(path=path, fmt=fmt, note=note, source="the text you gave in this chat")
     return (yield from _deliver(run, built, "make_document", {"format": fmt, "title": title, "text": markdown[:KEPT_TEXT]}))
 

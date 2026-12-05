@@ -992,6 +992,25 @@ export async function downloadHistoryExport(row: ExportHistoryRow): Promise<void
  * under outputs/, and also listed in History). The request needs the auth
  * header, so this fetches it and hands the browser a blob to save rather than
  * linking to the URL. */
+/** A made file as a static HTML page, to show before it is downloaded. */
+export async function fetchFilePreview(file: GeneratedFile): Promise<string> {
+  const token = getToken();
+  const headers = new Headers();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const response = await authFetch(`${BASE_URL}/history/exports/${file.id}/preview`, { headers });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const body = await response.json();
+      detail = body.detail ?? detail;
+    } catch {
+      // not JSON; keep statusText
+    }
+    throw new ApiError(response.status, detail);
+  }
+  return response.text();
+}
+
 export async function downloadGeneratedFile(file: GeneratedFile): Promise<void> {
   const token = getToken();
   const headers = new Headers();

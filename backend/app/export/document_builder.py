@@ -18,9 +18,9 @@ from pathlib import Path
 from typing import Callable
 
 from app.export.pandoc_export import _default_runner, export_markdown
-from app.export.tables import Table, write_xlsx
+from app.export.tables import Table, write_csv, write_xlsx
 
-DOC_FORMATS = ("docx", "pdf", "xlsx")
+DOC_FORMATS = ("docx", "pdf", "xlsx", "csv")
 BLOCK_TYPES = ("heading", "paragraph", "bullets", "numbered", "table", "page_break")
 FONTS = ("Calibri", "Arial", "Georgia", "Times New Roman", "Cambria", "Verdana")
 DEFAULT_FONT = "Calibri"
@@ -176,8 +176,8 @@ def parse_spec(args: dict) -> DocSpec:
     row_budget = [MAX_ROWS]
     raw_blocks = [piece for raw in raw_blocks for piece in _unpacked(raw)]
     blocks = tuple(_block(raw, i, row_budget) for i, raw in enumerate(raw_blocks))
-    if fmt == "xlsx" and not any(b.kind == "table" for b in blocks):
-        raise ValueError("An xlsx file holds tables. Add a 'table' block, or make a docx or pdf instead.")
+    if fmt in ("xlsx", "csv") and not any(b.kind == "table" for b in blocks):
+        raise ValueError("An xlsx or csv file holds tables. Add a 'table' block, or make a docx or pdf instead.")
 
     style = args.get("style") or {}
     if not isinstance(style, dict):
@@ -197,11 +197,13 @@ def parse_spec(args: dict) -> DocSpec:
 def render(spec: DocSpec, out_dir: Path, stem: str, runner: Callable[[list[str]], int] = _default_runner) -> Path:
     """Writes the file into out_dir and returns its path."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    if spec.fmt == "xlsx":
+    if spec.fmt in ("xlsx", "csv"):
         tables = [
             Table(headers=list(b.headers), rows=[list(r) for r in b.rows], title=b.caption, sheet=b.caption or "Sheet")
             for b in spec.tables
         ]
+        if spec.fmt == "csv":
+            return write_csv(tables, out_dir / f"{stem}.csv")
         path = write_xlsx(tables, out_dir / f"{stem}.xlsx")
         _accent_xlsx_headers(path, spec.accent)
         return path
@@ -325,6 +327,8 @@ def describe(spec: DocSpec) -> str:
     """What the reply says about the file: the choices made for it, in a few words."""
     if spec.fmt == "pdf":
         look = "the Docent PDF look"
+    elif spec.fmt == "csv":
+        look = "plain comma-separated values"
     elif spec.fmt == "xlsx":
         look = f"a shaded header in #{spec.accent}"
     else:
