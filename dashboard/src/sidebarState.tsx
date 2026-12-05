@@ -5,9 +5,20 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 
 const STORAGE_KEY = "docent.sidebarCollapsed";
 
-type SidebarState = { collapsed: boolean; toggle: () => void };
+type SidebarState = {
+  collapsed: boolean;
+  toggle: () => void;
+  // below the desktop breakpoint the sidebar is a drawer; this says whether it is open
+  drawerOpen: boolean;
+  setDrawerOpen: (open: boolean) => void;
+};
 
-const SidebarContext = createContext<SidebarState>({ collapsed: false, toggle: () => {} });
+const SidebarContext = createContext<SidebarState>({
+  collapsed: false,
+  toggle: () => {},
+  drawerOpen: false,
+  setDrawerOpen: () => {},
+});
 
 function readStored(): boolean {
   try {
@@ -19,6 +30,7 @@ function readStored(): boolean {
 
 export function SidebarProvider({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState<boolean>(readStored);
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   useEffect(() => {
     try {
@@ -29,7 +41,9 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
   }, [collapsed]);
 
   return (
-    <SidebarContext.Provider value={{ collapsed, toggle: () => setCollapsed((c) => !c) }}>
+    <SidebarContext.Provider
+      value={{ collapsed, toggle: () => setCollapsed((c) => !c), drawerOpen, setDrawerOpen }}
+    >
       {children}
     </SidebarContext.Provider>
   );
@@ -40,7 +54,7 @@ export function useSidebar(): SidebarState {
 }
 
 // Tailwind only sees class names written out in full, so every width is spelled out here.
-export const SIDEBAR_WIDTH = { open: "lg:w-[220px]", closed: "lg:w-[56px]" } as const;
-export const SIDEBAR_PAD = { open: "lg:pl-[220px]", closed: "lg:pl-[56px]" } as const;
-export const SIDEBAR_LEFT = { open: "lg:left-[220px]", closed: "lg:left-[56px]" } as const;
+export const SIDEBAR_WIDTH = { open: "lg:w-[300px]", closed: "lg:w-[56px]" } as const;
+export const SIDEBAR_PAD = { open: "lg:pl-[300px]", closed: "lg:pl-[56px]" } as const;
+export const SIDEBAR_LEFT = { open: "lg:left-[300px]", closed: "lg:left-[56px]" } as const;
 

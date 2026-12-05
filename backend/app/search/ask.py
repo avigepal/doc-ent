@@ -65,6 +65,14 @@ class AskResult:
     grounded: bool
 
 
+def source_names(paths: list[str]) -> list[str]:
+    """What each file is called in a prompt: its name, with its folder only when two share a name. Full
+    paths stay out of the prompt, or the model repeats them in its answer."""
+    parts = [path.replace(chr(92), "/").rstrip("/").split("/") for path in paths]
+    names = [p[-1] for p in parts]
+    return ["/".join(p[-2:]) if names.count(p[-1]) > 1 else p[-1] for p in parts]
+
+
 def build_context(chunks: list[RetrievedChunk]) -> tuple[str, list[str]]:
     """One numbered source per FILE, with that file's retrieved passages
     together. Numbering per chunk made the same PDF show up as [1]..[8] in
@@ -74,13 +82,16 @@ def build_context(chunks: list[RetrievedChunk]) -> tuple[str, list[str]]:
     for c in chunks:
         grouped.setdefault(c.file_path, []).append(c)
 
+    # files stay in order of relevance; inside a file the passages go in reading order, or a line like
+    # "salary is 52000" can come before the name it belongs to and be taken for another file's
+    grouped = {path: sorted(found, key=lambda c: c.chunk_index) for path, found in grouped.items()}
     sources = list(grouped)
     blocks = []
-    for i, (path, file_chunks) in enumerate(grouped.items(), start=1):
-        headings = list(dict.fromkeys(c.heading for c in file_chunks if c.heading))
+    for i, (name, file_chunks) in enumerate(zip(source_names(sources), grouped.values()), start=1):
+        headings = list(dict.fromkeys(c.heading for c in file_chunks if c.heading and c.heading != "(untitled)"))
         label = f" — {' / '.join(headings)}" if headings else ""
         body = "\n\n".join(c.text for c in file_chunks)
-        blocks.append(f"[{i}] (from {path}{label})\n{body}")
+        blocks.append(f"[{i}] (from {name}{label})\n{body}")
     return "\n\n".join(blocks), sources
 
 

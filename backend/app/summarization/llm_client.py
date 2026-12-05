@@ -114,7 +114,10 @@ class LlamaClient:
             for i, call in enumerate(message.get("tool_calls") or [])
         ]
         if not calls and "<tool_call>" in content:
-            raise ToolsUnsupported("the server returned the tool call as text")
+            # some servers return the call as text instead of tool_calls: read it from the text
+            calls = _calls_in_text(content)
+            if not calls:
+                raise ToolsUnsupported("the server returned the tool call as text: " + content[:400])
         return {"content": content, "tool_calls": calls}
 
     def chat_with_image(
@@ -190,6 +193,36 @@ class LlamaClient:
                 delta = json.loads(payload)["choices"][0]["delta"].get("content")
                 if delta:
                     yield delta
+
+
+_TOOL_BLOCK = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
+_XML_FUNCTION = re.compile(r"<function=([^>\s]+)>(.*?)</function>", re.DOTALL)
+_XML_PARAMETER = re.compile(r"<parameter=([^>\s]+)>\s*(.*?)\s*</parameter>", re.DOTALL)
+
+
+def _calls_in_text(content: str) -> list[dict]:
+    """Tool calls written as text inside <tool_call> tags: JSON ({"name", "arguments"}) or the XML-like
+    <function=name><parameter=key>value</parameter></function> form. Anything that cannot be read is skipped."""
+    calls: list[dict] = []
+    for i, block in enumerate(_TOOL_BLOCK.findall(content)):
+        name, arguments = "", None
+        try:
+            parsed = json.loads(block.strip())
+            if isinstance(parsed, dict) and parsed.get("name") and isinstance(parsed.get("arguments"), (dict, str)):
+                name, arguments = str(parsed["name"]), parsed["arguments"]
+        except ValueError:
+            match = _XML_FUNCTION.search(block)
+            if match:
+                name = match.group(1)
+                arguments = {}
+                for key, raw in _XML_PARAMETER.findall(match.group(2)):
+                    try:
+                        arguments[key] = json.loads(raw)
+                    except ValueError:
+                        arguments[key] = raw
+        if name and isinstance(arguments, (dict, str)):
+            calls.append({"id": f"text_call_{i}", "name": name, "arguments": _arguments_text(arguments)})
+    return calls
 
 
 def _arguments_text(arguments) -> str:

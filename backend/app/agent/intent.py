@@ -35,7 +35,7 @@ _THEN_MAKE = re.compile(
 
 _VERBS = (
     "make|build|create|generate|prepare|produce|compile|collect|convert|export|extract|pull|put|add|remove|delete|change|"
-    "edit|modify|update|replace|rename|fix|correct|proofread|translate|rewrite|rephrase|reword|turn|save"
+    "edit|modify|update|replace|rename|fix|correct|proofread|translate|rewrite|rephrase|reword|turn|save|merge|combine"
 )
 # The verb has to act on something: "change the date", "put john's data into ...". A bare noun after it may
 # as well be the subject of a question ("Change order 12", "Export duty rates").

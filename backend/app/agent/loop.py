@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Iterator
 
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 MAX_STEPS = 12
 MAX_BAD_CALLS = 1
+RETRY_WAIT_SECONDS = 5
 SHORT_RESULT_CHARS = 300
 
 AGENT_SYSTEM_PROMPT = (
@@ -34,6 +36,12 @@ AGENT_SYSTEM_PROMPT = (
     "actually hold. A column must be something the documents give.\n"
     "- For a person, company or topic use find_subject, and check that the passages are about the same one.\n"
     "- A file's own tables: export_tables. Information spread through text: build_spreadsheet.\n"
+    "- Combine, merge or reformat documents into one file, keeping all their text: merge_files. A file that "
+    "reports on or analyses the documents themselves: write_from_files (it reads every one in full). "
+    "run_workflow report is only for a report wanted as a reply in the chat.\n"
+    "- A new Word, PDF or Excel file written from text (a letter, a report, a styled document): make_document. "
+    "Write every block yourself, in order, and choose a style that suits the content. Copy the user's text "
+    "exactly unless they asked you to change it.\n"
     "- Use only refs that a tool gave you. Never invent a value, a file or a ref.\n"
     "- Ask with ask_user only when two readings would give clearly different files and looking cannot settle it, "
     "and at most once. Otherwise choose, and put the choice in 'assumption'.\n"
@@ -46,7 +54,7 @@ AGENT_SYSTEM_PROMPT = (
     "- When you are done, reply in one short sentence. Reply in the user's language."
 )
 NO_FILE_NUDGE = (
-    "Words alone are not shown to the user. Call a tool now: build_spreadsheet or export_tables for a file, "
+    "Words alone are not shown to the user. Call a tool now: build_spreadsheet, export_tables or make_document for a file, "
     "answer_question for information, report_not_found when the documents do not hold it, or ask_user."
 )
 _THINK = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL)
@@ -98,6 +106,18 @@ def _arguments(text: str) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
+def _chat_once(run: AgentRun, messages: list[dict]) -> dict:
+    """One model call. A connection that the server drops (it may be restoring a parked model) is tried once
+    more after a short wait, before the task is given up."""
+    kwargs = {"extra_body": {"chat_template_kwargs": {"enable_thinking": settings.agent_thinking}}}
+    try:
+        return run.llm.chat_tools(messages, TOOLS, max_tokens=settings.agent_max_tokens, **kwargs)
+    except httpx.ConnectError:
+        logger.info("agent model call refused; trying once more")
+        time.sleep(RETRY_WAIT_SECONDS)
+        return run.llm.chat_tools(messages, TOOLS, max_tokens=settings.agent_max_tokens, **kwargs)
+
+
 def run_loop(run: AgentRun, context: str) -> Iterator[StreamEvent]:
     steps: list[dict] = []
     messages: list[dict] = [
@@ -105,21 +125,18 @@ def run_loop(run: AgentRun, context: str) -> Iterator[StreamEvent]:
         {"role": "user", "content": task_prompt(run, context)},
     ]
     last_call: tuple[str, str] | None = None
+    last_refused = False
     bad_calls = 0
     nudged = False
 
     def stop(reason: str) -> Outcome:
-        logger.info("agent loop stopped: %s", reason)
+        logger.warning("agent loop stopped: %s", reason)
         return finished(run, steps) if run.files else Outcome("failed", reason, steps=steps)
 
     while True:
         _shrink(messages, settings.agent_context_chars)
         try:
-            reply = run.llm.chat_tools(
-                messages,
-                TOOLS,
-                extra_body={"chat_template_kwargs": {"enable_thinking": settings.agent_thinking}},
-            )
+            reply = _chat_once(run, messages)
         except (ToolsUnsupported, httpx.HTTPStatusError, httpx.ReadTimeout) as exc:
             return stop(f"{type(exc).__name__}: {exc}")
         except httpx.TransportError:
@@ -163,8 +180,11 @@ def run_loop(run: AgentRun, context: str) -> Iterator[StreamEvent]:
                 result = ToolResult("Error: the arguments are not a JSON object. Send the call again.", failed=True)
             else:
                 this_call = (call["name"], json.dumps(args, sort_keys=True))
-                if this_call == last_call:
+                # a call that was refused may be sent once more: the refusal says what to call instead
+                if this_call == last_call and not last_refused:
                     return stop("the same call twice")
+                if this_call == last_call and last_refused:
+                    return stop("the same refused call twice")
                 last_call = this_call
                 if len(steps) >= MAX_STEPS:
                     return stop("too many steps")
@@ -172,6 +192,7 @@ def run_loop(run: AgentRun, context: str) -> Iterator[StreamEvent]:
                 yield from begin_step(steps, label)
                 result = yield from run_tool(run, call["name"], args)
                 yield end_step(steps, result.failed)
+                last_refused = result.failed and isinstance(result.text, str) and "make_document" in result.text
                 if result.ends == "not_found":
                     return finished(run, steps) if run.files else Outcome("done", result.text, steps=steps)
                 if result.ends:

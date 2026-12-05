@@ -14,6 +14,7 @@ from pathlib import Path
 from app.conversion.backends import resolve_conversion_backend
 from app.conversion.email_backend import EmailArchiveBackend
 from app.search.retrieval import RetrievedChunk
+from app.config import settings
 from app.summarization.chunker import chunk_markdown
 
 _EMAIL_EXTENSIONS = {".eml", ".mbox", ".msg", ".pst"}
@@ -83,7 +84,7 @@ def convert_upload_to_chunks(
         if not _matches(author_filter, meta.get("author")) or not _matches(title_filter, meta.get("title")):
             return []
 
-    chunks = chunk_markdown(result.markdown)
+    chunks = chunk_markdown(result.markdown, max_chars=settings.chunk_max_chars)
     if not chunks:
         return [RetrievedChunk(file_path=filename, heading="", text=result.markdown, score=1.0)]
     return [

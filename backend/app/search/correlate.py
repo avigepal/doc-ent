@@ -22,6 +22,7 @@ from typing import Protocol
 
 import pandas as pd
 
+from app.search.ask import source_names
 from app.search.retrieval import RetrievedChunk
 
 CROSS_DOC_SYSTEM_PROMPT = (
@@ -99,7 +100,7 @@ def cross_document_correlate(question: str, chunks: list[RetrievedChunk], llm: L
 
     sections = [
         f"[{i}] Source: {path}\n" + "\n".join(c.text for c in file_chunks)
-        for i, (path, file_chunks) in enumerate(grouped.items(), start=1)
+        for i, (path, file_chunks) in enumerate(zip(source_names(sources), grouped.values()), start=1)
     ]
     prompt = f"Question: {question}\n\n" + "\n\n".join(sections)
     answer = llm.chat(system=CROSS_DOC_SYSTEM_PROMPT, user=prompt)

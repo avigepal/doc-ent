@@ -16,10 +16,10 @@ from typing import Callable, Iterator
 from sqlalchemy.orm import Session
 
 from app.agent.fallback import CANT_WORK_OUT_MESSAGE, run_fallback, user_message
-from app.agent.intent import is_question, is_work_request
+from app.agent.intent import carries_text, is_question, is_work_request, mentions_files, output_format_named
 from app.agent.loop import Outcome, begin_step, end_step, finished, run_loop
 from app.agent.scope import AgentScope, resolve_scope, scope_from_answer, scope_question
-from app.agent.tools import AgentRun, run_tool
+from app.agent.tools import AgentRun, made_text, run_tool, write_from_message
 from app.agent.types import Built
 from app.config import settings
 from app.conversation.context import conversation_context
@@ -33,7 +33,7 @@ from app.search.query import StreamEvent
 from app.search.report_runner import report_limits, report_stream
 
 # the only tools a stored plan may start
-PLANNED_TOOLS = ("build_spreadsheet",)
+PLANNED_TOOLS = ("build_spreadsheet", "write_from_files")
 TABLE_FORMATS = ("xlsx", "csv")
 
 _NEVER_MIND = re.compile(r"^\W*(?:cancel|never ?mind|forget (?:it|that)|stop|no thanks|thanks|thank you|hi|hello|hey)\W*$", re.I)
@@ -131,7 +131,7 @@ def _last_task_text(session: Session, state: ChatState, before_id: int | None) -
         return ""
     return (
         f"Last file made in this chat: {last.get('name')} (g{last.get('id')}), with {last.get('tool')} and these "
-        f"arguments: {json.dumps(last.get('args'))}"
+        f"arguments: {json.dumps(last.get('args'))[:3000]}"
     )
 
 
@@ -170,6 +170,17 @@ def agent_stream(
         yield {"event": "task", "data": origin}
 
     scope = resolve_scope(session, payload, state, _raw_dir)
+    made_from_text = bool(state.last_task) and state.last_task.get("tool") == "make_document"
+    toggled = getattr(payload, "mode", None) == "document" and not mentions_files(question)
+    if scope is None and (
+        carries_text(question) and (toggled or is_work_request(question))
+        or toggled
+        or (made_from_text and is_work_request(question))
+    ):
+        # the text to put in the file is in the message itself, or in the file made from it last time. No
+        # documents are selected, so none may be read: id 0 matches nothing (an empty filter would mean the
+        # whole library)
+        scope = AgentScope(_raw_dir, (), (0,), payload.author, payload.title, chat, payload.before_history_id)
     if scope is None:
         text, choices = scope_question()
         save_state(session, chat, pending={"kind": "scope", "request": request, "choices": choices})
@@ -193,8 +204,15 @@ def agent_stream(
         asked=asked,
         answer=answer,
     )
+    last = state.last_task or {}
+    asks_for_a_file = is_work_request(request) or getattr(payload, "mode", None) == "document"
+    if scope.file_ids == (0,) and last.get("tool") == "make_document" and asks_for_a_file and not carries_new_document(request):
+        run.previous = made_text(last.get("args") or {})
+        run.previous_format = str((last.get("args") or {}).get("format") or "")
     if plan is not None:
         outcome = yield from _build_plan(run, plan)
+    elif run.previous:
+        outcome = yield from _write_from_message(run, [])
     else:
         parts = [
             conversation_context(session, chat, payload.before_history_id),
@@ -203,7 +221,9 @@ def agent_stream(
         ]
         context = "\n\n".join(p for p in parts if p)
         outcome = yield from run_loop(run, context)
-        if outcome.kind == "failed":
+        if _must_write_from_message(payload, run, outcome):
+            outcome = yield from _write_from_message(run, outcome.steps)
+        elif outcome.kind == "failed":
             outcome = yield from run_fallback(run, context, outcome.steps)
             if outcome.text == CANT_WORK_OUT_MESSAGE and not is_work_request(request):
                 # a phrase that matched nothing, not a request put badly
@@ -218,6 +238,40 @@ def agent_stream(
     yield from _finish(session, payload, run, outcome, question, search_answer, edit_ids, origin)
 
 
+def _must_write_from_message(payload, run: AgentRun, outcome: Outcome) -> bool:
+    """A file was asked for from the message alone (no documents may be read) and the model ended without one,
+    or went looking for an answer instead: there is nothing to search, so the file is written from the text."""
+    return (
+        run.scope.file_ids == (0,)
+        and not run.files
+        and outcome.kind in ("failed", "done", "answer", "handover")
+        and (
+            bool(run.previous)  # a change to the document made last time
+            or (
+                (getattr(payload, "mode", None) == "document" or output_format_named(run.request) in ("docx", "pdf"))
+                and carries_text(run.request)
+            )
+        )
+    )
+
+
+def _write_from_message(run: AgentRun, steps: list[dict]) -> Iterator[StreamEvent]:
+    yield from begin_step(steps, "Writing the document from your text")
+    result = yield from write_from_message(run)
+    yield end_step(steps, result.failed)
+    if result.failed:
+        return Outcome("done", user_message(result.text), steps=steps)
+    return finished(run, steps)
+
+
+_NEW_DOCUMENT = re.compile(r"^\W*(?:please\s+)?(?:make|create|write|generate|prepare)\s+(?:me\s+)?(?:a|an|another)\s+(?:new\s+)?(?:\w+\s+){0,2}?(?:document|doc|file|pdf|report|letter|spreadsheet|excel)\b", re.IGNORECASE)
+
+
+def carries_new_document(request: str) -> bool:
+    """The request starts a new document ("make a Word document of ..."), so it does not change the last one."""
+    return bool(_NEW_DOCUMENT.match(request))
+
+
 def _waiting_plan(state: ChatState, question: str) -> dict | None:
     plan = state.pending
     if not isinstance(plan, dict) or plan.get("kind") != "plan" or plan.get("turn") != question:
@@ -228,7 +282,7 @@ def _waiting_plan(state: ChatState, question: str) -> dict | None:
 def _build_plan(run: AgentRun, plan: dict) -> Iterator[StreamEvent]:
     """The plan the user confirmed, with exactly the arguments it was shown for."""
     steps: list[dict] = []
-    yield from begin_step(steps, "Building the spreadsheet")
+    yield from begin_step(steps, "Building the spreadsheet" if plan["tool"] == "build_spreadsheet" else "Writing the file")
     result = yield from run_tool(run, plan["tool"], plan["args"])
     yield end_step(steps, result.failed)
     if result.failed:

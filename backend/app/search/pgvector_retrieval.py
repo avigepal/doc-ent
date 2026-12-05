@@ -64,8 +64,9 @@ def _to_candidates(rows) -> list[Candidate]:
             heading=heading or "",
             text=text,
             similarity=None if dist is None else 1 - dist,
+            chunk_index=chunk_index,
         )
-        for chunk_id, text, heading, path, dist in rows
+        for chunk_id, text, heading, path, dist, chunk_index in rows
     ]
 
 
@@ -102,7 +103,14 @@ def retrieve_top_k(
     wanted = candidates_wanted(k, reranker)
     pool = max(k * _CANDIDATE_MULTIPLIER, _MIN_CANDIDATES, wanted)
     distance = ChunkRecord.embedding.cosine_distance(query_embedding)
-    columns = (ChunkRecord.id, ChunkRecord.text, ChunkRecord.heading, FileRecord.path, distance.label("distance"))
+    columns = (
+        ChunkRecord.id,
+        ChunkRecord.text,
+        ChunkRecord.heading,
+        FileRecord.path,
+        distance.label("distance"),
+        ChunkRecord.chunk_index,
+    )
 
     # Rows without an embedding (not indexed yet, or the embed call failed)
     # can't be ranked by distance; excluding them also keeps NULL
@@ -146,5 +154,6 @@ def retrieve_top_k(
     if wanted > k:
         fused = rerank_keep_best(query_text or "", fused, k, reranker, lambda item: (item[0].heading, item[0].text))
     return [
-        RetrievedChunk(file_path=c.file_path, heading=c.heading, text=c.text, score=score) for c, score in fused[:k]
+        RetrievedChunk(file_path=c.file_path, heading=c.heading, text=c.text, score=score, chunk_index=c.chunk_index)
+        for c, score in fused[:k]
     ]

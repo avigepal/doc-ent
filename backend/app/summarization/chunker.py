@@ -65,6 +65,9 @@ def chunk_markdown(markdown: str, max_chars: int = 4000) -> list[Chunk]:
     if not headings:
         sections.append(("(untitled)", markdown.strip()))
     else:
+        preamble = markdown[: headings[0].start()].strip()
+        if preamble:  # text above the first heading is part of the document too
+            sections.append(("(untitled)", preamble))
         for i, match in enumerate(headings):
             heading = match.group(1).strip()
             start = match.end()

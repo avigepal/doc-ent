@@ -78,3 +78,30 @@ def test_prompt_tells_the_model_to_say_your_documents_not_ingested():
     assert 'Never say "ingested"' in GROUNDED_SYSTEM_PROMPT
     assert "couldn't find that in the user's documents" in GROUNDED_SYSTEM_PROMPT
     assert "ingested documents" not in GROUNDED_SYSTEM_PROMPT
+
+
+def test_the_model_sees_file_names_not_paths():
+    chunks = [
+        RetrievedChunk(file_path="/data/pipeline/raw/uploads/ben.md", heading="Pay", text="68000", score=0.9),
+        RetrievedChunk(file_path="/data/raw/hr/cv.pdf", heading="", text="a", score=0.8),
+        RetrievedChunk(file_path="D:" + chr(92) + "raw" + chr(92) + "it" + chr(92) + "cv.pdf", heading="", text="b", score=0.7),
+    ]
+
+    context, sources = build_context(chunks)
+
+    assert "(from ben.md" in context and "/data/" not in context
+    assert "(from hr/cv.pdf)" in context and "(from it/cv.pdf)" in context
+    assert sources[0] == "/data/pipeline/raw/uploads/ben.md"  # the citation still points at the file
+
+
+def test_passages_of_a_file_are_in_reading_order():
+    chunks = [
+        RetrievedChunk(file_path="a.md", heading="Pay", text="salary 52000", score=0.9, chunk_index=2),
+        RetrievedChunk(file_path="b.md", heading="", text="other", score=0.8),
+        RetrievedChunk(file_path="a.md", heading="", text="Name: Asha", score=0.5, chunk_index=0),
+    ]
+
+    context, sources = build_context(chunks)
+
+    assert sources == ["a.md", "b.md"]
+    assert context.index("Name: Asha") < context.index("salary 52000")

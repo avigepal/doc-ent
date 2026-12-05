@@ -65,7 +65,7 @@ def test_every_tool_has_a_schema_and_a_step_line_and_none_takes_a_path():
     names = [t["function"]["name"] for t in TOOLS]
     assert names == [
         "list_files", "search_files", "find_subject", "read_file", "list_tables", "build_spreadsheet", "export_tables",
-        "run_workflow", "answer_question", "report_not_found", "ask_user",
+        "make_document", "merge_files", "write_from_files", "run_workflow", "answer_question", "report_not_found", "ask_user",
     ]  # fmt: skip
     assert set(STEP_TEXT) == set(names)
     for tool in TOOLS:

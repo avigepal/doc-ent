@@ -1,6 +1,6 @@
 import { LogOut, Menu, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link, NavLink } from "react-router-dom";
+import { Link, NavLink, useLocation } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { card, glass } from "../ui";
 import { SIDEBAR_WIDTH, useSidebar } from "../sidebarState";
@@ -34,7 +34,8 @@ const menuLinkClasses = ({ isActive }: { isActive: boolean }) =>
 // Below md the tabs and controls move into a hamburger menu; from md up they sit in the bar as before.
 export function Header() {
   const { logout } = useAuth();
-  const { collapsed } = useSidebar();
+  const { collapsed, drawerOpen, setDrawerOpen } = useSidebar();
+  const onAsk = useLocation().pathname === "/ask";
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -59,8 +60,21 @@ export function Header() {
     <header
       className={`fixed inset-x-0 top-0 z-20 flex ${HEADER_HEIGHT_CLASS} items-stretch border-b border-[var(--line)] ${glass}`}
     >
-      {/* Same width as the Ask sidebar (220px — keep in step with
-          Sidebar.tsx and App.tsx's lg:pl-[220px]) with the same right
+      {/* Small screens: the Ask chats and Scope open from here, as a drawer. */}
+      {onAsk && (
+        <button
+          type="button"
+          onClick={() => setDrawerOpen(!drawerOpen)}
+          aria-label={drawerOpen ? "Close chats and scope" : "Open chats and scope"}
+          aria-expanded={drawerOpen}
+          aria-controls="chat-sidebar"
+          className="flex shrink-0 cursor-pointer items-center px-3 text-[var(--ink-soft)] hover:text-[var(--ink)] lg:hidden"
+        >
+          {drawerOpen ? <X size={18} /> : <Menu size={18} />}
+        </button>
+      )}
+      {/* Same width as the Ask sidebar (300px — keep in step with
+          Sidebar.tsx and App.tsx's lg:pl-[300px]) with the same right
           border, so the logo cell and the sidebar read as one column, and
           the tabs start exactly where the main section does. */}
       <div
@@ -82,7 +96,7 @@ export function Header() {
         </Link>
       </div>
 
-      <nav className="hidden min-w-0 flex-1 overflow-x-auto md:flex">
+      <nav className="no-scrollbar hidden min-w-0 flex-1 overflow-x-auto md:flex">
         {NAV.map((item) => (
           <NavLink key={item.to} to={item.to} className={tabClasses}>
             {item.label}

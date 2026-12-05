@@ -3,6 +3,7 @@ import {
   Copy,
   Download,
   FileEdit,
+  FilePlus,
   GitCompare,
   Loader2,
   RefreshCw,
@@ -37,15 +38,14 @@ import {
   type QueryResult,
 } from "../api/client";
 import { ModeToggle } from "../components/ModeToggle";
-import { SpreadsheetOptions } from "../components/SpreadsheetOptions";
-import { sheetOptions, type SheetOptions, type SheetRows } from "../sheetOptions";
+import type { SheetOptions } from "../sheetOptions";
 import { SIDEBAR_LEFT, useSidebar } from "../sidebarState";
 import { AttachmentTray, STAGE_LABEL, isPending, type Attachment } from "../components/AttachmentTray";
 import { ResultCard, shortenSource } from "../components/ResultCard";
 import { hasMarkdownTable } from "../tables";
 import { UPLOAD_ACCEPT, UPLOAD_TYPES_TEXT, skippedMessage, splitSupportedFiles } from "../uploadTypes";
 import { useNow } from "../time";
-import { button, buttonSecondary, errorText, formatButton, glass, input, muted } from "../ui";
+import { actionButton, button, buttonSecondary, errorText, formatButton, glass, input, muted } from "../ui";
 
 /** The downloads an answer offers: PDF and Word always, and the spreadsheet formats when it holds a table. */
 const exportFormats = (answer: string): ExportFormat[] =>
@@ -175,7 +175,7 @@ function ScopeBar({
           </button>
         </>
       )}
-      {trailing && <span className="ml-auto">{trailing}</span>}
+      {trailing && <span className="ml-auto max-w-full">{trailing}</span>}
     </div>
   );
 }
@@ -367,13 +367,10 @@ export function Ask() {
   const [reportMode, setReportMode] = useState(false);
   // The Edit file toggle: the next message is an instruction for the attached file.
   const [editMode, setEditMode] = useState(false);
-  // The Spreadsheet toggle: the next message says what to collect from the documents into an .xlsx.
-  const [sheetMode, setSheetMode] = useState(false);
-  // the Spreadsheet toggle's options; kept after sending, so the next sheet can reuse them
-  const [sheetColumns, setSheetColumns] = useState("");
-  const [sheetRows, setSheetRows] = useState<SheetRows>("");
   // The Correlate toggle: the next message's answer also compares the documents it drew on, across each other.
   const [correlateMode, setCorrelateMode] = useState(false);
+  // The Make file toggle: the file agent makes a Word, PDF or Excel file from the next message.
+  const [documentMode, setDocumentMode] = useState(false);
   // something to read: files attached to this chat, or a folder / everything under Scope
   const hasDocuments = attachments.length > 0 || scopeAll || selectedFolders.length > 0;
   // Mirror of `attachments` for the status poll, which outlives renders.
@@ -594,7 +591,7 @@ export function Ask() {
     chatOnly: boolean,
     fileIds: number[] = [],
     beforeHistoryId?: number,
-    mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed" | "task_confirmed",
+    mode?: "report" | "edit" | "spreadsheet" | "correlate" | "document" | "report_confirmed" | "task_confirmed",
     sheet?: SheetOptions,
   ) => {
     const controller = new AbortController();
@@ -625,7 +622,7 @@ export function Ask() {
     fileIds: number[],
     beforeHistoryId: number | undefined,
     signal: AbortSignal,
-    mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed" | "task_confirmed",
+    mode?: "report" | "edit" | "spreadsheet" | "correlate" | "document" | "report_confirmed" | "task_confirmed",
     sheet?: SheetOptions,
   ) => {
     // what the finished reply turned out to be, for the related questions asked for afterwards
@@ -779,7 +776,7 @@ export function Ask() {
     folders: string[],
     chatOnly: boolean,
     fileIds: number[],
-    mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed" | "task_confirmed",
+    mode?: "report" | "edit" | "spreadsheet" | "correlate" | "document" | "report_confirmed" | "task_confirmed",
     sheet?: SheetOptions,
   ) => {
     const entryId = crypto.randomUUID();
@@ -862,10 +859,10 @@ export function Ask() {
     const chatOnly = fileIds.length === 0 && !scopeAll && selectedFolders.length === 0;
     // the Full report toggle applies to this one message, then switches itself off
     const mode =
-      editMode && fileIds.length > 0
+      documentMode
+        ? "document"
+        : editMode && fileIds.length > 0
         ? "edit"
-        : sheetMode && hasDocuments
-          ? "spreadsheet"
           : reportMode && hasDocuments
             ? "report"
             : correlateMode && hasDocuments
@@ -873,11 +870,10 @@ export function Ask() {
               : undefined;
     setReportMode(false);
     setEditMode(false);
-    setSheetMode(false);
     setCorrelateMode(false);
+    setDocumentMode(false);
     setQuestion("");
-    const sheet = mode === "spreadsheet" ? sheetOptions(sheetColumns, sheetRows) : undefined;
-    await askNew(askedQuestion, selectedFolders, chatOnly, fileIds, mode, sheet);
+    await askNew(askedQuestion, selectedFolders, chatOnly, fileIds, mode);
   };
 
   // A keyword lookup lists where a term appears without a model. This asks the
@@ -1054,7 +1050,22 @@ export function Ask() {
   // the scope chips, or beside "Questions search only these files" when files are attached.
   const hasFiles = attachments.some((a) => a.stage === "ready");
   const reportToggle = (
-    <div className="flex items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-1.5">
+      <ModeToggle
+        label="Make file"
+        tone="edit"
+        Icon={FilePlus}
+        help="Make a Word, PDF or Excel file, styled as your message asks, from the text you give or the documents in scope"
+        on={documentMode}
+        disabled={busy}
+        disabledReason="Wait for the current reply to finish"
+        onToggle={() => {
+          setDocumentMode((v) => !v);
+          setEditMode(false);
+          setReportMode(false);
+          setCorrelateMode(false);
+        }}
+      />
       <ModeToggle
         label="Edit file"
         tone="edit"
@@ -1065,28 +1076,10 @@ export function Ask() {
         disabledReason={busy ? "Wait for the current reply to finish" : "Attach a file to edit"}
         onToggle={() => {
           setEditMode((v) => !v);
-          setReportMode(false);
-          setSheetMode(false);
-          setCorrelateMode(false);
-        }}
-      />
-      <ModeToggle
-        label="Spreadsheet"
-        tone="sheet"
-        Icon={Table2}
-        help="Read every document in scope and collect what you ask for (every invoice with its date and total, say) into an Excel file"
-        on={sheetMode && hasDocuments}
-        disabled={!hasDocuments || busy}
-        disabledReason={
-          busy
-            ? "Wait for the current reply to finish"
-            : "Choose a folder under Scope, or attach files, to build a spreadsheet from"
-        }
-        onToggle={() => {
-          setSheetMode((v) => !v);
-          setEditMode(false);
+          setDocumentMode(false);
           setReportMode(false);
           setCorrelateMode(false);
+          setDocumentMode(false);
         }}
       />
       <ModeToggle
@@ -1103,9 +1096,10 @@ export function Ask() {
       }
       onToggle={() => {
         setReportMode((v) => !v);
+        setDocumentMode(false);
         setEditMode(false);
-        setSheetMode(false);
         setCorrelateMode(false);
+        setDocumentMode(false);
       }}
     />
     <ModeToggle
@@ -1122,8 +1116,8 @@ export function Ask() {
       }
       onToggle={() => {
         setCorrelateMode((v) => !v);
+        setDocumentMode(false);
         setEditMode(false);
-        setSheetMode(false);
         setReportMode(false);
       }}
     />
@@ -1228,7 +1222,7 @@ export function Ask() {
                     <button
                       title="Copy answer"
                       onClick={() => handleCopy(entry.id, entry.result.answer)}
-                      className={buttonSecondary}
+                      className={`${buttonSecondary} ${actionButton}`}
                     >
                       {copiedId === entry.id ? <Check size={12} /> : <Copy size={12} />}
                     </button>
@@ -1236,7 +1230,7 @@ export function Ask() {
                       title="Regenerate"
                       onClick={() => handleRegenerate(entry.id)}
                       disabled={regeneratingId !== null}
-                      className={buttonSecondary}
+                      className={`${buttonSecondary} ${actionButton}`}
                     >
                       {regeneratingId === entry.id ? (
                         <Loader2 size={12} className="animate-spin" />
@@ -1251,7 +1245,7 @@ export function Ask() {
                         title={`Download as ${fmt.toUpperCase()}`}
                         onClick={() => handleDownload(entry.id, entry.result, fmt)}
                         disabled={downloading !== null}
-                        className={formatButton[fmt]}
+                        className={`${formatButton[fmt]} ${actionButton}`}
                       >
                         {downloading?.id === entry.id && downloading.fmt === fmt ? (
                           <Loader2 size={12} className="animate-spin" />
@@ -1299,7 +1293,6 @@ export function Ask() {
                 onRemoveFolder={removeFolderFromScope}
                 onClearAll={clearScope}
                 onSearchAll={searchAllDocuments}
-                trailing={reportToggle}
               />
             </div>
           )}
@@ -1308,18 +1301,10 @@ export function Ask() {
               attachments={attachments}
               onRemove={removeAttachment}
               onClearAll={clearAttachments}
-              trailing={reportToggle}
+              trailing={null}
             />
           )}
           {!dragging && <AttachmentNotes attachments={attachments} />}
-          {sheetMode && hasDocuments && !dragging && (
-            <SpreadsheetOptions
-              columns={sheetColumns}
-              rows={sheetRows}
-              onColumnsChange={setSheetColumns}
-              onRowsChange={setSheetRows}
-            />
-          )}
           {uploadError && !dragging && <p className={`mb-2 text-xs ${errorText}`}>{uploadError}</p>}
 
           <form onSubmit={handleSubmit} className="relative flex items-end gap-3">
@@ -1336,7 +1321,7 @@ export function Ask() {
               onClick={() => fileInputRef.current?.click()}
               disabled={uploading}
               title={`Attach files to this chat (${UPLOAD_TYPES_TEXT}) — they're cleared when you start a new chat`}
-              className="flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--line)] hover:border-[var(--index)] hover:text-[var(--index)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--line-strong)] hover:border-[var(--index)] hover:text-[var(--index)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {uploading ? <Loader2 size={18} className="animate-spin" /> : <Upload size={18} />}
             </button>
@@ -1347,8 +1332,6 @@ export function Ask() {
                 placeholder={
                   editMode && hasFiles
                     ? "What should change? e.g. Shorten the intro and make the headings dark blue"
-                    : sheetMode && hasDocuments
-                    ? "What should the spreadsheet contain? e.g. Every invoice with number, date, vendor and total"
                     : reportMode && hasDocuments
                     ? "What should the report cover? e.g. Everything about this person"
                     : correlateMode && hasDocuments
@@ -1387,6 +1370,7 @@ export function Ask() {
               </button>
             )}
           </form>
+          {!dragging && <div className="mt-2 flex justify-end">{reportToggle}</div>}
         </div>
       </div>
     </>

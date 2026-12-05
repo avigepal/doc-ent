@@ -26,9 +26,36 @@ from app.agent.excel import (
     subject_hits,
     tables_of,
 )
-from app.agent.intent import is_work_request, output_format_named, same_words
+from app.agent.compose import (
+    COMPOSE_FORMATS,
+    MAX_MERGE_CHARS,
+    Source,
+    converted_text,
+    change_markdown,
+    markdown_from_text,
+    merged_markdown,
+    sections_text,
+    split_parts,
+    write_file,
+    written_markdown,
+)
+from app.agent.intent import carries_text, is_work_request, mentions_files, output_format_named, same_words
 from app.agent.scope import AgentScope, BadRef, made_before, scope_conditions
 from app.agent.types import COLUMN_KINDS, AgentColumn, Built, NeedsPlan, ToolProblem
+from app.config import settings
+from app.export.adhoc import safe_filename
+from app.export.document_builder import (
+    BLOCK_TYPES,
+    DEFAULT_ACCENT,
+    DEFAULT_FONT,
+    DOC_FORMATS,
+    FONTS,
+    describe,
+    document_markdown,
+    parse_spec,
+    parse_style,
+    render,
+)
 from app.export.tables import Table
 from app.models import ExportHistoryRecord, FileRecord, QueryHistoryRecord
 from app.search.query import StreamEvent
@@ -69,6 +96,8 @@ class AgentRun:
     last_task: dict | None = None
     asked: bool = False
     answer: str = ""  # what the user answered to the agent's question
+    previous: str = ""  # the text of the file made from a message last time, when this request changes it
+    previous_format: str = ""
 
     @property
     def full_request(self) -> str:
@@ -94,6 +123,16 @@ class ToolResult:
 _REFS = {"type": "array", "items": {"type": "string"}, "description": 'Document refs, like "f12".'}
 _REF = {"type": "string", "description": 'A ref, like "f12" (a document) or "g34" (a file made in this chat).'}
 _FORMAT = {"type": "string", "enum": ["xlsx", "csv"]}
+
+
+_STYLE = {
+    "type": "object",
+    "properties": {
+        "font": {"type": "string", "enum": list(FONTS)},
+        "accent": {"type": "string", "description": "Hex colour for headings and table headers, like #1F4E79."},
+        "body_size": {"type": "integer", "description": "9 to 14."},
+    },
+}
 
 
 def _tool(name: str, description: str, properties: dict, required: Sequence[str] = ()) -> dict:
@@ -174,6 +213,61 @@ TOOLS = [
         ["ref", "format"],
     ),
     _tool(
+        "make_document",
+        "Make a new Word (docx), PDF or Excel (xlsx) file from text the user gave in this chat, or from documents "
+        "you have read. Write the content in order as blocks (headings, paragraphs, bullet or numbered lists, "
+        "tables, page breaks), and choose the look in 'style'. Use it for new content, not for changing an "
+        "attached file (that is run_workflow 'edit'). An xlsx file takes only its table blocks.",
+        {
+            "format": {"type": "string", "enum": list(DOC_FORMATS)},
+            "title": {"type": "string"},
+            "style": {
+                "type": "object",
+                "properties": {
+                    "font": {"type": "string", "enum": list(FONTS)},
+                    "accent": {"type": "string", "description": "Hex colour for headings and table headers, like #1F4E79."},
+                    "body_size": {"type": "integer", "description": "9 to 14."},
+                },
+            },
+            "blocks": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "type": {"type": "string", "enum": list(BLOCK_TYPES)},
+                        "text": {"type": "string"},
+                        "level": {"type": "integer", "description": "Heading level, 1 to 3."},
+                        "items": {"type": "array", "items": {"type": "string"}},
+                        "caption": {"type": "string"},
+                        "headers": {"type": "array", "items": {"type": "string"}},
+                        "rows": {"type": "array", "items": {"type": "array"}},
+                    },
+                    "required": ["type"],
+                },
+            },
+        },
+        ["format", "title", "blocks"],
+    ),
+    _tool(
+        "merge_files",
+        "Put the whole text of documents into ONE Word or PDF file, copied word for word, nothing rewritten or "
+        "left out. Use it to combine, merge, join or reformat files.",
+        {"title": {"type": "string"}, "format": {"type": "string", "enum": list(COMPOSE_FORMATS)},
+         "refs": {**_REFS, "description": "Only these documents. Leave out for everything in scope."},
+         "style": _STYLE},
+        ["title", "format"],
+    ),
+    _tool(
+        "write_from_files",
+        "Write a Word or PDF report that covers EVERY document: each one is read in full and written up section "
+        "by section. Use it when a file is wanted that analyses or reports on the documents.",
+        {"title": {"type": "string"}, "format": {"type": "string", "enum": list(COMPOSE_FORMATS)},
+         "request": {"type": "string", "description": "What the document must cover, in the user's words."},
+         "refs": {**_REFS, "description": "Only these documents. Leave out for everything in scope."},
+         "style": _STYLE},
+        ["title", "format", "request"],
+    ),
+    _tool(
         "run_workflow",
         "Hand the request over: 'report' writes a full report from the documents in scope; 'edit' changes the "
         "wording or look of the attached files, or converts them to Word, PDF or text.",
@@ -216,6 +310,9 @@ STEP_TEXT: dict[str, Callable[[dict], str]] = {
     "list_tables": lambda a: "Looking at the tables in a file",
     "build_spreadsheet": lambda a: "Building the spreadsheet",
     "export_tables": lambda a: "Exporting the tables",
+    "make_document": lambda a: f"Making the {a.get('format') if a.get('format') in DOC_FORMATS else 'document'}",
+    "merge_files": lambda a: "Merging the files",
+    "write_from_files": lambda a: "Reading every file and writing it up",
     "run_workflow": lambda a: "Starting the edit" if a.get("kind") == "edit" else "Starting the report",
     "answer_question": lambda a: "Answering from your documents",
     "report_not_found": lambda a: "Finishing",
@@ -485,6 +582,160 @@ def _export_tables(run: AgentRun, args: dict, out_dir: Path) -> Iterator[StreamE
     return (yield from _deliver(run, built, "export_tables", args))
 
 
+_REPORT_WORDS = re.compile(r"\b(?:report|analysis|analyse|analyze|overview)\b", re.IGNORECASE)
+
+
+def _reports_on_files(run: AgentRun) -> bool:
+    """The request wants a report on the selected documents, so every one of them must be read. A model that
+    picks make_document instead would write from whatever it happened to look at."""
+    return (
+        run.scope.file_ids != (0,)  # something may be read
+        and bool(_REPORT_WORDS.search(run.request))
+        and mentions_files(run.request)
+        and not carries_text(run.request)
+    )
+
+
+def _make_document(run: AgentRun, args: dict, out_dir: Path) -> Iterator[StreamEvent]:
+    if _reports_on_files(run):
+        raise ToolProblem(
+            "A report on the documents must cover every one of them. Call write_from_files, not make_document."
+        )
+    try:
+        spec = parse_spec(args)
+    except ValueError as exc:
+        raise ToolProblem(str(exc)) from exc
+    path = render(spec, out_dir, safe_filename(spec.title))
+    built = Built(path=path, fmt=spec.fmt, note=describe(spec), source="the text you gave in this chat")
+    return (yield from _deliver(run, built, "make_document", args))
+
+
+def _sources(run: AgentRun, args: dict) -> tuple[list[Source], list[str]]:
+    """The full text of the documents meant, and the names of those with none."""
+    files = scope_files(run.session, run.scope, _list(args, "refs") or None)
+    if not files:
+        raise ToolProblem("No documents are selected. Ask the user to attach files or choose a folder under Scope.")
+    indexed = {d.file_id: d for d in load_documents(run.session, run.scope, [i for i, _ in files])}
+    sources: list[Source] = []
+    unread: list[str] = []
+    for file_id, path in files:
+        text = converted_text(path, run.scope.raw_dir)
+        note = ""
+        if text is None and file_id in indexed:
+            text = sections_text(indexed[file_id].sections)
+            note = "its text was taken from the search index; check it against the original"
+        if text and text.strip():
+            sources.append(Source(_name(path), text, note))
+        else:
+            unread.append(_name(path))
+    if not sources:
+        raise ToolProblem("There are no readable documents in scope (they may still be processing).")
+    return sources, unread
+
+
+def _compose_args(run: AgentRun, args: dict) -> tuple[str, str, str, str]:
+    fmt = _text(args, "format", required=True)
+    if fmt not in COMPOSE_FORMATS:
+        raise ToolProblem("'format' must be docx or pdf.")
+    title = _text(args, "title", required=True)[:200]
+    style = parse_style(args.get("style"))
+    return title, fmt, style[0], style[1]
+
+
+def _left_out_text(unread: Sequence[str]) -> str:
+    return f" Not included (no readable text): {', '.join(unread[:10])}." if unread else ""
+
+
+def _merge_files(run: AgentRun, args: dict, out_dir: Path) -> Iterator[StreamEvent]:
+    title, fmt, font, accent = _compose_args(run, args)
+    sources, unread = _sources(run, args)
+    if sum(len(s.text) for s in sources) > MAX_MERGE_CHARS:
+        raise ToolProblem("These documents are too large for one file. Give fewer refs or a smaller folder.")
+    yield {"event": "status", "data": {"text": f"Merging {len(sources)} files"}}
+    path = write_file(merged_markdown(title, sources, unread), out_dir, safe_filename(title), fmt, font, accent)
+    note = (
+        f"Merged {len(sources)} of {len(sources) + len(unread)} files, copied without rewriting."
+        + _left_out_text(unread)
+    )
+    built = Built(path=path, fmt=fmt, note=note, source=f"{len(sources)} files")
+    return (yield from _deliver(run, built, "merge_files", args))
+
+
+def _write_from_files(run: AgentRun, args: dict, out_dir: Path) -> Iterator[StreamEvent]:
+    title, fmt, font, accent = _compose_args(run, args)
+    # the user's own words: a model's rewording can name other files, and each section is written from one
+    request = run.full_request[:1000]
+    sources, unread = _sources(run, args)
+    chars = sum(len(s.text) for s in sources)
+    if len(sources) > run.limits.max_files or chars > run.limits.max_chars:
+        raise ToolProblem(
+            f"There are {len(sources)} documents ({chars // 1000}k characters), more than can be read in full. "
+            "Give fewer refs or ask the user for a smaller folder."
+        )
+    if len(sources) > settings.report_confirm_above and not run.confirmed:
+        parts = sum(len(split_parts(s.text)) for s in sources)
+        text = (
+            f"I'll read all {len(sources)} documents in full and write them up section by section "
+            f"({parts} sections), as a {fmt} file. This takes a while. Shall I start?"
+        )
+        return ToolResult(text, "plan", {"tool": "write_from_files", "args": args})
+    markdown, parts, failed = yield from written_markdown(title, request, sources, unread, run.llm)
+    if failed == parts:
+        raise ToolProblem("The model could not write any section. Try again later.")
+    path = write_file(markdown, out_dir, safe_filename(title), fmt, font, accent)
+    note = (
+        f"Read {len(sources)} of {len(sources) + len(unread)} files in {parts} parts and wrote them section by "
+        "section. The coverage list at the end shows anything to check."
+        + (f" {failed} parts could not be written, so their original text was copied in." if failed else "")
+        + _left_out_text(unread)
+    )
+    built = Built(path=path, fmt=fmt, note=note, source=f"{len(sources)} files")
+    return (yield from _deliver(run, built, "write_from_files", args))
+
+
+KEPT_TEXT = 20_000  # of a made document, kept with the chat so that it can be changed
+
+
+def made_text(args: dict) -> str:
+    """The text of a document made earlier, from the arguments kept with the chat."""
+    if isinstance(args.get("text"), str):
+        return args["text"]
+    try:
+        return document_markdown(parse_spec(args))
+    except ValueError:
+        return ""
+
+
+def _from_text(run: AgentRun, args: dict, out_dir: Path) -> Iterator[StreamEvent]:
+    if run.previous:
+        yield {"event": "status", "data": {"text": "Changing the document"}}
+        markdown, done = change_markdown(run.llm, run.previous, run.full_request)
+        if not done:
+            raise ToolProblem("I couldn't tell what to change. Name the line and the new wording.")
+        title = next((l[2:].strip() for l in markdown.split(chr(10)) if l.startswith("# ")), "Document")
+        note = f"Changed the earlier document: {'; '.join(done[:8])}. The other lines are as they were."
+    else:
+        yield {"event": "status", "data": {"text": "Writing the document from your text"}}
+        title, markdown = markdown_from_text(run.llm, run.full_request)
+        if not markdown:
+            raise ToolProblem("The model wrote nothing. Try again.")
+        note = "Written from the text in your message. Check it against your text."
+    named = output_format_named(run.request) or run.previous_format
+    fmt = "pdf" if named == "pdf" else "docx"
+    path = write_file(markdown, out_dir, safe_filename(title), fmt, DEFAULT_FONT, DEFAULT_ACCENT)
+    built = Built(path=path, fmt=fmt, note=note, source="the text you gave in this chat")
+    return (yield from _deliver(run, built, "make_document", {"format": fmt, "title": title, "text": markdown[:KEPT_TEXT]}))
+
+
+def write_from_message(run: AgentRun) -> Iterator[StreamEvent]:
+    """The file written straight from the message, for when the model could not do it with the tools.
+    Returns a ToolResult."""
+    try:
+        return (yield from _making(_from_text)(run, {}))
+    except ToolProblem as exc:
+        return ToolResult(f"Error: {exc}", failed=True)
+
+
 def _making(tool) -> Callable[[AgentRun, dict], Iterator[StreamEvent]]:
     """Runs a tool that writes a file in a folder of its own, removed unless the file was delivered."""
 
@@ -507,6 +758,9 @@ def _run_workflow(run: AgentRun, args: dict) -> ToolResult:
     kind = _text(args, "kind", required=True)
     if kind not in ("report", "edit"):
         raise ToolProblem("'kind' must be report or edit.")
+    if kind == "report" and output_format_named(run.request) and carries_text(run.request):
+        # the text to put in the file is in the request: a report would read documents that are not meant
+        raise ToolProblem("The text for the file is in the request. Call make_document with it, not a report.")
     if run.files:
         raise ToolProblem("A file was already made for this request. Finish now; the user can ask for the rest next.")
     if kind == "edit" and not run.has_edit_files:
@@ -547,12 +801,22 @@ _LOOKING = {
     "report_not_found": _report_not_found,
     "ask_user": _ask_user,
 }
-_MAKING = {"build_spreadsheet": _making(_build_spreadsheet), "export_tables": _making(_export_tables)}
+_MAKING = {
+    "build_spreadsheet": _making(_build_spreadsheet),
+    "export_tables": _making(_export_tables),
+    "make_document": _making(_make_document),
+    "merge_files": _making(_merge_files),
+    "write_from_files": _making(_write_from_files),
+}
 
 
 def run_tool(run: AgentRun, name: str, args: dict) -> Iterator[StreamEvent]:
     """Runs one tool. Yields status and file events; returns a ToolResult. A problem the model can act on
     comes back as its text; anything else as a plain failure."""
+    named = output_format_named(run.request)
+    if name == "run_workflow" and args.get("kind") == "report" and named in COMPOSE_FORMATS and _reports_on_files(run):
+        # a report FILE on the selected documents: written from every one of them, not as a reply in the chat
+        name, args = "write_from_files", {"title": "Report", "format": named, "request": run.request}
     try:
         if name in _MAKING:
             return (yield from _MAKING[name](run, args))

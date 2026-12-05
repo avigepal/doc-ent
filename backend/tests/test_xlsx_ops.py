@@ -430,3 +430,19 @@ def test_charts_the_edit_cannot_keep_are_mentioned(tmp_path):
 
     result = list(edit_xlsx(src, tmp_path / "o.xlsx", "x", FakeLLM(ops=[{"op": "set_cell", "cell": "A1", "value": "Item"}])))[-1]
     assert any("charts" in w for w in result.warnings)
+
+
+def test_find_replace_changes_a_number_cell_and_says_when_nothing_was_found():
+    from openpyxl import Workbook
+
+    from app.editing.xlsx_ops import apply_ops, parse_ops
+
+    wb = Workbook()
+    for row in (["Item", "Price"], ["Pen", 10], ["Pad", 20], ["Box", 200]):
+        wb.active.append(row)
+    ops, _ = parse_ops({"operations": [{"op": "find_replace", "find": "20", "replace": "35", "column": "B"}]}, wb)
+    report = apply_ops(wb, ops)
+    assert wb.active["B3"].value == 35 and wb.active["B4"].value == 200 and report.changed_cells == 1
+    ops, _ = parse_ops({"operations": [{"op": "find_replace", "find": "999", "replace": "1"}]}, wb)
+    report = apply_ops(wb, ops)
+    assert not report.done and "not found" in report.skipped[0]

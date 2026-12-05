@@ -157,7 +157,7 @@ export function History() {
       </div>
 
       <div className="mt-2 overflow-x-auto">
-        <table className="w-full border-collapse">
+        <table className="w-full min-w-[40rem] border-collapse">
           <thead>
             <tr>
               <th className={tableHeader}>Question</th>
@@ -171,7 +171,7 @@ export function History() {
           <tbody>
             {shown.map((entry) => (
               <tr key={entry.id} className={open?.id === entry.id ? "bg-[var(--index-soft)]" : "hover:bg-[var(--index-soft)]/40"}>
-                <td className={tableCell}>
+                <td className={`${tableCell} min-w-[16rem]`}>
                   <button
                     className="max-w-xl cursor-pointer text-left hover:text-[var(--index)]"
                     onClick={() => openEntry(entry.id)}
@@ -225,7 +225,7 @@ export function History() {
 
       <p className={`mt-8 ${label}`}>Exports</p>
       <div className="mt-2 overflow-x-auto">
-        <table className="w-full border-collapse">
+        <table className="w-full min-w-[40rem] border-collapse">
           <thead>
             <tr>
               <th className={tableHeader}>File</th>

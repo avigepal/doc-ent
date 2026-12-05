@@ -225,7 +225,7 @@ function Viewer({ target, onClose }: { target: ViewTarget; onClose: () => void }
       type="button"
       onClick={() => loadMore(direction)}
       disabled={loadingMore !== null}
-      className="font-mono mx-auto flex cursor-pointer items-center gap-1.5 rounded border border-[var(--line)] px-3 py-1 text-[11px] text-[var(--ink-soft)] transition-colors hover:border-[var(--index)] hover:text-[var(--index)] disabled:cursor-not-allowed disabled:opacity-50"
+      className="font-mono mx-auto flex cursor-pointer items-center gap-1.5 rounded border border-[var(--line-strong)] px-3 py-1 text-[11px] text-[var(--ink-soft)] transition-colors hover:border-[var(--index)] hover:text-[var(--index)] disabled:cursor-not-allowed disabled:opacity-50"
     >
       {loadingMore === direction && <Loader2 size={12} className="animate-spin" />}
       {text}

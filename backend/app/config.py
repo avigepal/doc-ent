@@ -44,10 +44,16 @@ class Settings(BaseSettings):
     file_agent: bool = True
     # Let a reasoning model think between the agent's steps. Off: each step starts sooner.
     agent_thinking: bool = False
+    # the most tokens one agent reply may use (a long document's blocks are long; reasoning counts too)
+    agent_max_tokens: int = 8000
     # The longest prompt (in characters) the agent sends; older tool results are shortened first.
     agent_context_chars: int = 60000
     llama_vision_model: str = "local"
     llama_embed_model: str = "local"
+    # the longest piece of a document that is embedded and searched as one. Lower it for an embedding
+    # model that takes little input (about 1200 for a 512-token model). Files indexed earlier keep
+    # their pieces until they are indexed again.
+    chunk_max_chars: int = 4000
 
     # Set in the Docker image (see backend/Dockerfile's dashboard-build
     # stage); left empty for local `uvicorn` dev, where main.py falls

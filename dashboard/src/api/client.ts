@@ -250,7 +250,7 @@ export const api = {
       // "report_confirmed": a report over a big folder after the user saw the plan and pressed "Read them all"
       // "spreadsheet": read every document in scope for the rows the message asks for and build an .xlsx
       // "task_confirmed": the file agent's plan for many documents, after the user pressed "Build it"
-      mode?: "report" | "edit" | "spreadsheet" | "correlate" | "report_confirmed" | "task_confirmed";
+      mode?: "report" | "edit" | "spreadsheet" | "correlate" | "document" | "report_confirmed" | "task_confirmed";
       // the Spreadsheet toggle's options: columns used exactly as typed, and what a row is
       sheet?: { columns: string[]; rows?: "document" | "item" };
     } = {},

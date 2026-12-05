@@ -87,7 +87,7 @@ export function AttachmentTray({
     <button
       type="button"
       onClick={onClearAll}
-      className="inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--line)] px-2 py-1 text-xs text-[var(--ink-soft)] transition-colors hover:border-[var(--danger)] hover:text-[var(--danger)]"
+      className="inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--line-strong)] px-2 py-1 text-xs text-[var(--ink-soft)] transition-colors hover:border-[var(--danger)] hover:text-[var(--danger)]"
     >
       <Trash2 size={12} /> Clear all
     </button>
@@ -101,7 +101,7 @@ export function AttachmentTray({
         ))}
         {clearAll}
         <span className={`text-[11px] ${muted}`}>Questions search only these files · a new chat clears them</span>
-        <span className="ml-auto">{trailing}</span>
+        <span className="ml-auto max-w-full">{trailing}</span>
       </div>
     );
   }
@@ -113,7 +113,7 @@ export function AttachmentTray({
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
-          className="inline-flex cursor-pointer items-center gap-2 rounded border border-[var(--line)] px-2.5 py-1 text-xs text-[var(--ink)] transition-colors hover:border-[var(--index)]"
+          className="inline-flex cursor-pointer items-center gap-2 rounded border border-[var(--line-strong)] px-2.5 py-1 text-xs text-[var(--ink)] transition-colors hover:border-[var(--index)]"
         >
           <FileText size={13} className="shrink-0" />
           <span className="font-medium">{total} files</span>
@@ -133,7 +133,7 @@ export function AttachmentTray({
         </button>
         {clearAll}
         <span className={`text-[11px] ${muted}`}>Questions search only these files</span>
-        <span className="ml-auto">{trailing}</span>
+        <span className="ml-auto max-w-full">{trailing}</span>
       </div>
       {pending > 0 && (
         <div className="mt-1.5 h-0.5 overflow-hidden rounded bg-[var(--line)]">

@@ -15,3 +15,4 @@ class RetrievedChunk:
     heading: str
     text: str
     score: float  # cosine similarity, higher is more relevant
+    chunk_index: int = 0  # where the passage is in its file

@@ -291,7 +291,7 @@ function GeneratedFileCard({
           onClick={() => onDownload(file)}
           title="Download again"
           aria-label={`Download ${file.name} again`}
-          className="inline-flex shrink-0 cursor-pointer items-center rounded border border-[var(--line)] bg-[var(--surface)] p-1.5 text-[var(--ink-soft)] transition-colors hover:border-[var(--index)] hover:text-[var(--index)]"
+          className="inline-flex shrink-0 cursor-pointer items-center rounded border border-[var(--line-strong)] bg-[var(--surface)] p-1.5 text-[var(--ink-soft)] transition-colors hover:border-[var(--index)] hover:text-[var(--index)]"
         >
           <Download size={14} />
         </button>
@@ -652,7 +652,7 @@ export function ResultCard({
                     onClick={() => onSuggestion(text)}
                     disabled={suggestionsDisabled}
                     title="Ask this"
-                    className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--line)] px-3 py-1 text-left text-[13px] text-[var(--ink)] transition-colors hover:border-[var(--index)] hover:bg-[var(--index-soft)] hover:text-[var(--index)] disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--line-strong)] px-3 py-1 text-left text-[13px] text-[var(--ink)] transition-colors hover:border-[var(--index)] hover:bg-[var(--index-soft)] hover:text-[var(--index)] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <CornerDownRight size={12} className="shrink-0 text-[var(--ink-soft)]" aria-hidden="true" />
                     <span className="min-w-0 break-words">{text}</span>

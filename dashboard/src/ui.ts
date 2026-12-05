@@ -1,4 +1,4 @@
-// Shared class strings for the dense "console" look — see index.css for
+// Shared class strings for the archive look — see index.css for
 // the token definitions these arbitrary-value classes reference. The
 // tokens themselves are unchanged (dark mode is defined entirely through
 // them); what changed here is sizing and spacing, tightened from the
@@ -8,13 +8,16 @@
 // per-page.
 
 export const input =
-  "rounded border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-[14px] text-[var(--ink)] placeholder:text-[var(--ink-soft)] focus:border-[var(--index)] focus:outline-none transition-colors";
+  "rounded-md border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-[14px] text-[var(--ink)] placeholder:text-[var(--ink-soft)] focus:border-[var(--index)] focus:outline-none transition-colors";
 
 export const button =
-  "rounded bg-[var(--index)] px-3 py-1.5 text-[14px] font-medium text-[var(--paper)] hover:opacity-90 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 transition-opacity";
+  "rounded-md bg-[var(--ink)] px-3.5 py-1.5 text-[14px] font-semibold text-[var(--surface)] shadow-sm hover:opacity-85 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 transition-opacity";
 
 export const buttonSecondary =
-  "rounded border border-[var(--line)] px-2.5 py-1 text-[13px] text-[var(--ink)] hover:border-[var(--index)] hover:text-[var(--index)] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 transition-colors";
+  "rounded-md border border-[var(--line-strong)] bg-[var(--surface)] px-2.5 py-1 text-[13px] font-medium text-[var(--ink)] hover:border-[var(--ink)] hover:bg-[var(--soft)] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 transition-colors";
+
+// The answer's action row: copy, regenerate and the export buttons share one height; each is as wide as its content.
+export const actionButton = "h-8";
 
 // Download buttons colored by file format, so PDF and Word are told apart at a glance:
 // a tinted fill and outline that turns solid on hover. Written out in full (not built
@@ -41,10 +44,10 @@ export const formatButtonFor = (fmt: string): string => {
 export const glass = "bg-[var(--paper)]/68 backdrop-blur-md";
 
 export const card =
-  "rounded border border-[var(--line)] bg-[var(--surface)] p-4";
+  "rounded-lg border border-[var(--line)] bg-[var(--surface)] p-5";
 
 export const tile =
-  "rounded border border-[var(--line)] bg-[var(--surface)] px-4 py-3";
+  "rounded-lg border border-[var(--line)] bg-[var(--surface)] px-4 py-3";
 
 export const tableHeader =
   "font-mono text-[12px] uppercase tracking-wider text-[var(--ink-soft)] text-left font-normal py-2 pr-4 border-b border-[var(--line)]";
@@ -57,4 +60,4 @@ export const errorText = "font-mono text-xs text-[var(--danger)]";
 
 export const label = "font-mono text-[12px] uppercase tracking-wider text-[var(--ink-soft)]";
 
-export const pageTitle = "font-display text-lg font-semibold tracking-tight";
+export const pageTitle = "font-display text-xl font-semibold tracking-tight md:text-2xl";

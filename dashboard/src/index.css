@@ -1,28 +1,28 @@
 @import "tailwindcss";
 
 /*
-  Design identity: an archive / index-card system — the subject is a
-  document-intelligence tool whose whole value is grounded citations
-  pulled from a filed, folder-organized corpus. Tokens below are named
-  for that (paper, ink, index, locator) rather than generic ui-* names.
+  Design identity: an archive of filed documents. Warm paper, ink-black type, hairline
+  rules and one blue index colour for links and the active tab. Tokens are named for
+  that (paper, ink, index, locator) rather than generic ui-* names.
 */
 :root {
-  /* flat neutral theme: the page is --paper, cards / inputs / dialogs sit on --surface,
+  /* flat warm-neutral theme: the page is --paper, cards / inputs / dialogs sit on --surface,
      --soft is the fill for hovers and inline code */
-  --paper: #fcfcfb;
-  --surface: #ffffff;
-  --soft: #f0f0ef;
-  --ink: #111111;
-  --ink-soft: #626462;
-  --line: #e3e3e2;
+  --paper: #f6f4ef;
+  --surface: #fffefb;
+  --soft: #ece9e1;
+  --ink: #1d1c1a;
+  --ink-soft: #66635c;
+  --line: #ddd8cc;
+  --line-strong: #b3ad9e;
   --code-inline: #9a3a1c;
   --index: #2b3a67;
-  --index-soft: #dce1ee;
+  --index-soft: #e0e4ef;
   --locator: #8f5514;
-  --locator-soft: #f3e3cc;
+  --locator-soft: #f2e4cf;
   --signal: #3f6b46;
   --danger: #a3372f;
-  /* export formats: PDF red, Word-document blue (each with a soft tint for the fill) */
+  /* export formats: PDF red, Word-document blue, Excel green (each with a soft tint for the fill) */
   --pdf: #b42318;
   --pdf-soft: #fbe4e1;
   --docx: #1d4f91;
@@ -41,20 +41,23 @@
   --code-comment: #6b6e76;
   --code-function: #2b3a67;
   --code-variable: #a3372f;
+  /* the page's dot grid: a flat image, no gradient */
+  --page-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='1' cy='1' r='1' fill='%23d3cdbf'/%3E%3C/svg%3E");
   color-scheme: light;
 }
 
 /* Dark tokens, applied two ways: automatically when the OS asks for dark
    (unless the user pinned light), and when the user pinned dark with the
-   header toggle (html[data-theme="dark"]). Keep the two blocks identical. */
+   header toggle (html[data-theme="dark"]). The two blocks are identical. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --paper: #151515;
-    --surface: #1a1a19;
-    --soft: #20201f;
-    --ink: #fcfcfb;
-    --ink-soft: #a6a6a5;
-    --line: #2d2d2d;
+    --paper: #141311;
+    --surface: #1b1a17;
+    --soft: #22201c;
+    --ink: #f3f1ec;
+    --ink-soft: #a3a09a;
+    --line: #2e2b26;
+    --line-strong: #5a554a;
     --code-inline: #ec7e7e;
     --index: #8ea0e0;
     --index-soft: #1f2740;
@@ -66,14 +69,8 @@
     --pdf-soft: #3a1a18;
     --docx: #8fb4f0;
     --docx-soft: #172540;
-  --xlsx: #6fcf97;
-  --xlsx-soft: #14301f;
     --xlsx: #6fcf97;
     --xlsx-soft: #14301f;
-  --edit: #c4a4ec;
-  --edit-soft: #2a1f3d;
-  --report: #6cc4c4;
-  --report-soft: #10302f;
     --edit: #c4a4ec;
     --edit-soft: #2a1f3d;
     --report: #6cc4c4;
@@ -84,17 +81,19 @@
     --code-comment: #9a9da5;
     --code-function: #8ea0e0;
     --code-variable: #e17c73;
+    --page-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='1' cy='1' r='1' fill='%233a362f'/%3E%3C/svg%3E");
     color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --paper: #151515;
-  --surface: #1a1a19;
-  --soft: #20201f;
-  --ink: #fcfcfb;
-  --ink-soft: #a6a6a5;
-  --line: #2d2d2d;
+  --paper: #141311;
+  --surface: #1b1a17;
+  --soft: #22201c;
+  --ink: #f3f1ec;
+  --ink-soft: #a3a09a;
+  --line: #2e2b26;
+  --line-strong: #5a554a;
   --code-inline: #ec7e7e;
   --index: #8ea0e0;
   --index-soft: #1f2740;
@@ -118,6 +117,7 @@
   --code-comment: #9a9da5;
   --code-function: #8ea0e0;
   --code-variable: #e17c73;
+  --page-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='1' cy='1' r='1' fill='%233a362f'/%3E%3C/svg%3E");
   color-scheme: dark;
 }
 
@@ -127,9 +127,11 @@
 
 body {
   margin: 0;
-  background: var(--paper);
+  background-color: var(--paper);
+  background-image: var(--page-pattern);
   color: var(--ink);
   font-family: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 .font-display {
@@ -138,6 +140,19 @@ body {
 
 .font-mono {
   font-family: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+/* Scrollbars: a thin, quiet one where a list scrolls (the chat sidebar); hidden where
+   the scroll is only an overflow fallback (the header's tab row). */
+.thin-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* Token colors emitted by rehype-highlight (highlight.js class names),

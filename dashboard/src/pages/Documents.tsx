@@ -446,14 +446,14 @@ export function Documents() {
         }`}
       >
         <UploadCloud size={20} className={dragging ? "text-[var(--index)]" : muted} aria-hidden="true" />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-full sm:basis-auto">
           <p className="font-medium">{dragging ? "Drop to add these files" : "Drop files here to add them"}</p>
           <p className={`text-xs ${muted}`}>
             They are saved in the folder on the right, then converted and indexed.
           </p>
         </div>
         <input
-          className={`${input} w-48`}
+          className={`${input} w-full sm:w-48`}
           list="document-folders"
           placeholder={folders[0]?.name ?? "Folder name"}
           value={targetFolder}
@@ -700,7 +700,7 @@ export function Documents() {
       {error && <p className={`mt-3 ${errorText}`}>{error}</p>}
 
       <div className="mt-4 overflow-x-auto">
-        <table className="w-full border-collapse">
+        <table className="w-full min-w-[40rem] border-collapse">
           <thead>
             <tr>
               <th className={`${tableHeader} w-8`}>

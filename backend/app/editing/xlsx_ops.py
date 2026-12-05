@@ -530,6 +530,25 @@ def _fill(ws, info: SheetInfo, col: int, op: Op, report: Report, only_empty: boo
     return count
 
 
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _number_text(value) -> str:
+    return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
+
+
+def _number_from(text: str) -> int | float | None:
+    try:
+        return int(text.strip())
+    except ValueError:
+        try:
+            number = float(text.strip())
+        except ValueError:
+            return None
+        return number if number == number and abs(number) != float("inf") else None
+
+
 def _apply(wb, ws, info: SheetInfo, op: Op, report: Report, llm: ParagraphLLM | None) -> None:
     name = f"“{ws.title}”" if len(wb.worksheets) > 1 else "the sheet"
 
@@ -608,9 +627,18 @@ def _apply(wb, ws, info: SheetInfo, op: Op, report: Report, llm: ParagraphLLM | 
                 if isinstance(cell.value, str) and cell.data_type != "f" and pattern.search(cell.value):
                     cell.value = pattern.sub(lambda _m: op.replace, cell.value)
                     count += 1
+                elif _is_number(cell.value) and _number_text(cell.value) == op.find.strip():
+                    # a number cell is replaced only when the whole of it is what was asked for
+                    new = _number_from(op.replace)
+                    if _put(cell, op.replace if new is None else new, report):
+                        count += 1
+                        report.changed_cells -= 1  # _put counted it; the total below counts it again
         report.changed_cells += count
         where = f"column {letter}" if col else name
-        report.done.append(f"replaced “{op.find}” with “{op.replace}” in {where} ({count} cells)")
+        if count:
+            report.done.append(f"replaced “{op.find}” with “{op.replace}” in {where} ({count} cells)")
+        else:
+            report.skipped.append(f"“{op.find}” was not found in {where}")
     elif op.kind == "delete_rows_where":
         rows = list(_data_rows(info))
         value_of = _values_for_column(wb, ws, rows, col, report, "delete_rows_where", letter)

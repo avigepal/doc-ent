@@ -48,7 +48,6 @@ def test_a_numbered_or_bulleted_list_works_when_it_is_not_json():
         "How long is the warranty?",
         "What does the PC include?",
         "Who is the vendor?",
-        "Is GST included?",
     ]
 
 
@@ -58,10 +57,10 @@ def test_the_original_question_duplicates_and_unusable_lines_are_dropped():
     assert parse_suggestions(raw, original_question="What is the total price?") == ["Who is the vendor?"]
 
 
-def test_at_most_five_are_kept():
+def test_at_most_suggest_count_are_kept():
     raw = str([f"Question number {i} here?" for i in range(12)]).replace("'", '"')
 
-    assert len(parse_suggestions(raw)) == SUGGEST_COUNT == 5
+    assert len(parse_suggestions(raw)) == SUGGEST_COUNT == 3
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,7 @@
 import json
 
 import httpx
+import pytest
 
 from app.search.embedding_client import EmbeddingClient
 
@@ -61,3 +62,41 @@ def test_embed_truncates_vectors_wider_than_the_pgvector_column():
     assert len(vector) == 1024
     norm = sum(x * x for x in vector) ** 0.5
     assert abs(norm - 1.0) < 1e-9
+
+
+def _limited(limit, seen):
+    def handler(request):
+        texts = json.loads(request.content)["input"]
+        seen.append([len(x) for x in texts])
+        if any(len(x) > limit for x in texts):
+            return httpx.Response(500, json={"error": {"message": "input (821 tokens) is too large to process"}})
+        return httpx.Response(200, json={"data": [{"index": i, "embedding": [float(len(x))]} for i, x in enumerate(texts)]})
+
+    return _client_with_transport(handler)
+
+
+def test_a_text_longer_than_the_model_takes_is_cut_and_the_others_kept_whole():
+    seen = []
+    vectors = _limited(1000, seen).embed(["short", "x" * 3000])
+    assert vectors[0] == [5.0]
+    assert 200 <= vectors[1][0] <= 1000
+
+
+def test_another_server_error_is_not_hidden():
+    client = _client_with_transport(lambda request: httpx.Response(500, json={"error": {"message": "model crashed"}}))
+    with pytest.raises(httpx.HTTPStatusError):
+        client.embed(["x" * 3000])
+
+
+def test_a_cut_text_keeps_its_start_and_its_end():
+    sent = []
+
+    def handler(request):
+        texts = json.loads(request.content)["input"]
+        if len(texts[0]) > 1000:
+            return httpx.Response(500, json={"error": {"message": "input is too large to process"}})
+        sent.append(texts[0])
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0]}]})
+
+    _client_with_transport(handler).embed(["START " + "x" * 5000 + " what is the code word?"])
+    assert sent[0].startswith("START ") and sent[0].endswith("what is the code word?")

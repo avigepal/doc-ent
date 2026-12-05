@@ -54,3 +54,10 @@ def test_embedding_input_includes_metadata_and_heading():
 def test_embedding_input_skips_missing_metadata_and_untitled():
     out = build_embedding_input("a/b.txt", None, None, "(untitled)", "body")
     assert out == "File: b.txt\n\nbody"
+
+
+def test_a_retrieved_row_keeps_its_place_in_the_file():
+    from app.search.pgvector_retrieval import _to_candidates
+
+    [candidate] = _to_candidates([(7, "text", None, "/raw/a.md", 0.25, 3)])
+    assert (candidate.chunk_index, candidate.similarity, candidate.heading) == (3, 0.75, "")

@@ -1,4 +1,4 @@
-"""Related questions offered under an answer: five things the user could ask
+"""Related questions offered under an answer: three things the user could ask
 next, based on what the answer says and which documents it came from.
 
 One small model call with thinking switched off, made after the answer is
@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import Protocol
 
-SUGGEST_COUNT = 5
+SUGGEST_COUNT = 3
 MIN_QUESTION_CHARS = 8
 MAX_QUESTION_CHARS = 140
 ANSWER_CHARS = 6000
@@ -31,7 +31,9 @@ SUGGEST_SYSTEM_PROMPT = (
     "- Each question must be something the same documents could answer: build on the specific people, "
     "dates, amounts, terms, comparisons or next steps the answer mentions.\n"
     "- Do not repeat the original question, and do not ask what the answer already states.\n"
-    "- Give five different angles (for example detail, comparison, cause, timeline, what is missing).\n"
+    "- Ask only about things the documents actually mention. Never ask about a target, plan, forecast, "
+    "currency, period or detail that neither the answer nor the documents name.\n"
+    f"- Give {SUGGEST_COUNT} different angles (for example detail, comparison, cause, timeline, what is missing).\n"
     f"- Each question is under {MAX_QUESTION_CHARS} characters, written as the user would type it.\n"
     "- Write in the same language as the original question."
 )

@@ -58,6 +58,7 @@ class Candidate:
     heading: str
     text: str
     similarity: float | None  # 1 - cosine distance; None when the chunk has no embedding
+    chunk_index: int = 0  # where the passage is in its file
 
 
 def fuse(

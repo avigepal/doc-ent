@@ -14,7 +14,8 @@ const POLL_MS = 20000;
 function displayName(id: string): string {
   if (id.startsWith("Qwen3.6")) return "Qwen3.6 (faster)";
   if (id.startsWith("Qwen3.8")) return "Qwen3.8 (slower, more consistent)";
-  return id;
+  // a plain llama-server names a model by its file path: show just the file name
+  return (id.split("/").pop() ?? id).replace(/\.gguf$/i, "");
 }
 
 export function ModelControl() {
@@ -98,7 +99,7 @@ export function ModelControl() {
         aria-expanded={open}
         aria-haspopup="dialog"
         title={headerText}
-        className="font-mono flex max-w-[180px] cursor-pointer items-center gap-1.5 rounded-md border border-[var(--line)] px-2 py-1 text-[11px] text-[var(--ink-soft)] hover:bg-[var(--paper)] hover:text-[var(--ink)]"
+        className="font-mono flex max-w-[180px] cursor-pointer items-center gap-1.5 rounded-md border border-[var(--line-strong)] px-2 py-1 text-[11px] text-[var(--ink-soft)] hover:bg-[var(--paper)] hover:text-[var(--ink)]"
       >
         <span className={`h-2 w-2 shrink-0 rounded-full ${dot}`} aria-hidden="true" />
         <span className="truncate">{headerText}</span>
@@ -132,7 +133,7 @@ export function ModelControl() {
                   onClick={() => run(() => (m.loaded ? api.unloadTextModel(m.id) : api.loadTextModel(m.id)))}
                   aria-label={m.loaded ? `Unload ${displayName(m.id)}` : `Load ${displayName(m.id)}`}
                   title={m.loaded ? "Loaded · click to unload" : "Unloaded · click to load (unloads the other chat model first)"}
-                  className={`flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--line)] hover:bg-[var(--paper)] disabled:cursor-not-allowed disabled:opacity-50 ${
+                  className={`flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--line-strong)] hover:bg-[var(--paper)] disabled:cursor-not-allowed disabled:opacity-50 ${
                     m.loaded ? "text-[var(--signal)]" : "text-[var(--danger)]"
                   }`}
                 >

@@ -73,7 +73,7 @@ def index_file(self, file_id: int) -> None:
         relative = Path(file_record.path).relative_to(raw_root)
         markdown = (converted_root / relative).with_suffix(".md").read_text(encoding="utf-8")
 
-        chunks = chunk_markdown(markdown)
+        chunks = chunk_markdown(markdown, max_chars=settings.chunk_max_chars)
         rows: list[ChunkRecord] = []
         batch_size = max(1, settings.embed_batch_size)
         for start in range(0, len(chunks), batch_size):

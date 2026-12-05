@@ -56,7 +56,8 @@ class QuestionRequest(BaseModel):
     # attached file(s); editing is never guessed from the wording.
     # "spreadsheet": the Spreadsheet toggle -- every document in scope is read for the rows the message
     # asks for and the result is a new .xlsx (see app/search/spreadsheet.py).
-    mode: Literal["report", "edit", "spreadsheet", "correlate"] | None = None
+    # "document": the Make file toggle -- the file agent makes a Word, PDF or Excel file from the message
+    mode: Literal["report", "edit", "spreadsheet", "correlate", "document"] | None = None
     # the Spreadsheet toggle's options: the columns, in order (used exactly as typed), and whether a
     # row is one per document or one per item found in them (None: the model decides)
     sheet_columns: list[str] | None = None
@@ -609,11 +610,13 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
             forced_sheet = payload.mode == "spreadsheet"
             # the "Correlate" toggle: a normal grounded answer, plus findings compared across the documents it drew on
             forced_correlate = payload.mode == "correlate"
+            # the Make file toggle always goes to the file agent, which decides the file from the message
+            forced_document = payload.mode == "document"
             forced = forced_report or forced_edit or forced_sheet or forced_correlate
             # the file agent does what a message asks for (app/agent); a toggle or a quoted term is never its call
-            agent_on = settings.file_agent and not forced
+            agent_on = settings.file_agent and (not forced or forced_document)
             pending = None  # the agent's question this message answers
-            to_agent = agent_on and payload.confirm_task
+            to_agent = agent_on and (payload.confirm_task or forced_document)
             if agent_on and payload.before_history_id and payload.conversation_id:
                 # regenerating a message that answered the agent: it resumes the same request
                 again = get_query(session, payload.before_history_id)
@@ -647,8 +650,10 @@ def query_stream_endpoint(payload: QuestionRequest, session: Session = Depends(g
             followup = None if (forced or to_agent or table_file) else _report_followup(session, payload)
             if agent_on and not to_agent and followup is None and not _is_quoted(question):
                 # with nothing selected, only a request that is about files is work; the rest is chat
-                about_files = not payload.chat_only or (
-                    not carries_text(question) and bool(output_format_named(question) or mentions_files(question))
+                # a named output format is a file request even when the text to put in it is in the message
+                # ("make a word doc titled Notes: ..."); other text-bearing messages are chat
+                about_files = not payload.chat_only or bool(output_format_named(question)) or (
+                    not carries_text(question) and mentions_files(question)
                 )
                 to_agent = (
                     about_files and is_work_request(question) and (table_file or not looks_like_report(question))

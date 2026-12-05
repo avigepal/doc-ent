@@ -51,6 +51,7 @@ from app.editing.formats import (
 from app.editing.layout import LayoutResult, LayoutUnsupported, needs_rebuild
 from app.editing.literal import parse_replacement
 from app.editing.pdf_layout import edit_pdf
+from app.editing.plain_style import StyleAsk, parse_style, style_docx, style_xlsx
 from app.editing.request import split_request
 from app.editing.xlsx_ops import XlsxResult, edit_xlsx
 from app.editing.styling import mentions_style
@@ -303,6 +304,44 @@ def _edit_in_layout(
     return note
 
 
+def _plain_style_base(row: FileRecord, previous: "Previous | None") -> Path | None:
+    """The Word or Excel file a plain styling change starts from, or None."""
+    path = Path(previous.record.stored_path) if previous is not None else Path(row.path)
+    return path if path.suffix.lower() in (".docx", ".xlsx") and path.exists() else None
+
+
+def _style_plainly(
+    session: Session, *, row: FileRecord, ask: StyleAsk, data_dir: str, base: Path, shown: str, version: int, chained: bool
+) -> Iterator[dict]:
+    name = Path(row.path).name
+    fmt = base.suffix.lstrip(".").lower()
+    out_dir = Path(data_dir) / "outputs" / uuid.uuid4().hex
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dst = out_dir / output_filename(Path(name).stem, fmt, version)
+    yield _status(f"{name}: Styling")
+    changed = 0
+    try:
+        changed = (style_docx if fmt == "docx" else style_xlsx)(base, dst, ask)
+        if changed:
+            # the next edit in this chat continues from this file itself
+            (out_dir / LAYOUT_FLAG_NAME).write_text("1", encoding="utf-8")
+    finally:
+        if not changed:
+            shutil.rmtree(out_dir, ignore_errors=True)
+    if not changed:
+        return f"I couldn't find what to style in **{shown}** ({ask.described()}), so nothing was changed."
+    yield _status(f"Saving {name}…")
+    yield _publish(session, dst, fmt, shown, row.id)
+    what = "paragraph" if fmt == "docx" else "cell"
+    note = (
+        f"Styled **{shown}**: {ask.described()} ({changed} {what}{'' if changed == 1 else 's'}). "
+        f"Nothing else was changed. Saved the result as **{dst.name}**."
+    )
+    if chained:
+        note += " This continues from your previous edit; say “from the original” to start over."
+    return note
+
+
 def _spreadsheet_base(row: FileRecord, previous: "Previous | None") -> Path | None:
     """The Excel file this edit starts from, or None when it isn't a spreadsheet edit: the earlier
     result when the chat is already editing one, else the uploaded .xlsx / .xls."""
@@ -421,6 +460,17 @@ def edit_events(
             requested = requested_format(instruction) or (previous.record.fmt if previous else None)
             version = len(earlier) + 1
             shown = Path(previous.record.stored_path).name if previous else name
+
+            # plainly worded styling is applied by code, to exactly what was named (plain_style.py)
+            ask = parse_style(instruction) if parse_replacement(instruction) is None and requested is None else None
+            styled_base = _plain_style_base(row, previous) if ask is not None else None
+            if styled_base is not None:
+                note = yield from _style_plainly(
+                    session, row=row, ask=ask, data_dir=data_dir, base=styled_base, shown=shown,
+                    version=version, chained=previous is not None,
+                )
+                notes.append(note)
+                continue
 
             # an Excel file: exact operations on its cells, columns and rows (xlsx_ops.py)
             spreadsheet = _spreadsheet_base(row, previous)

@@ -2,6 +2,8 @@ import {
   AlertCircle,
   Check,
   CircleHelp,
+  Folder,
+  Library,
   Loader2,
   MessageSquare,
   MessageSquarePlus,
@@ -192,7 +194,7 @@ export function Sidebar() {
   const [folders, setFolders] = useState<FolderStatus[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
-  const { collapsed, toggle } = useSidebar();
+  const { collapsed, toggle, drawerOpen } = useSidebar();
 
   const activeConversationId = searchParams.get("c");
   const scopeAll = searchParams.get("all") === "1";
@@ -296,8 +298,11 @@ export function Sidebar() {
 
   return (
     <aside
-      className={`shrink-0 overflow-y-auto overflow-x-hidden border-b border-[var(--line)] py-4 transition-[width,padding] duration-200 ease-in-out motion-reduce:transition-none lg:fixed lg:bottom-0 lg:left-0 lg:z-10 lg:border-b-0 lg:border-r ${SIDEBAR_TOP_CLASS} ${
-        collapsed ? `px-4 lg:px-2 ${SIDEBAR_WIDTH.closed}` : `px-4 ${SIDEBAR_WIDTH.open}`
+      id="chat-sidebar"
+      className={`fixed bottom-0 left-0 top-12 z-40 w-[min(86vw,300px)] thin-scrollbar overflow-y-auto overflow-x-hidden border-r border-[var(--line)] bg-[var(--paper)] py-4 shadow-xl transition-[transform,width,padding] duration-200 ease-in-out motion-reduce:transition-none lg:z-10 lg:bg-transparent lg:shadow-none ${
+        drawerOpen ? "translate-x-0" : "-translate-x-full"
+      } lg:translate-x-0 ${SIDEBAR_TOP_CLASS} lg:bottom-0 lg:left-0 ${
+        collapsed ? `px-4 lg:overflow-hidden lg:px-2 ${SIDEBAR_WIDTH.closed}` : `px-4 ${SIDEBAR_WIDTH.open}`
       }`}
     >
       {/* The rail (collapse toggle, New chat) is desktop-only; on small screens the chat list always shows. */}
@@ -339,79 +344,83 @@ export function Sidebar() {
             <CircleHelp size={14} />
           </button>
         </div>
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          {/* Chat is the default: nothing selected under Scope means talking to the model directly. */}
+        {/* Chat (the model alone) or All documents: one switch */}
+        <div className="mt-2 grid grid-cols-2 gap-1 rounded-md border border-[var(--line-strong)] bg-[var(--surface)] p-0.5">
           <button
             type="button"
             onClick={chatDirectly}
             aria-pressed={directChat}
             title="Talk to the model directly — your documents are not searched"
-            className={`inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-xs transition-colors ${
-              directChat
-                ? "border-[var(--index)] bg-[var(--index-soft)] text-[var(--index)]"
-                : "border-[var(--line)] text-[var(--ink-soft)] hover:text-[var(--ink)]"
+            className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded px-2 py-1 text-[13px] transition-colors ${
+              directChat ? "bg-[var(--index)] font-medium text-[var(--surface)]" : "text-[var(--ink-soft)] hover:bg-[var(--soft)] hover:text-[var(--ink)]"
             }`}
           >
-            <MessageSquare size={11} aria-hidden="true" /> Chat
+            <MessageSquare size={13} aria-hidden="true" /> Chat
           </button>
           <button
             type="button"
             onClick={toggleAll}
-            title="Search the whole ingested corpus"
-            className={`cursor-pointer rounded border px-2 py-0.5 text-xs transition-colors ${
-              scopeAll
-                ? "border-[var(--index)] bg-[var(--index-soft)] text-[var(--index)]"
-                : "border-[var(--line)] text-[var(--ink-soft)] hover:text-[var(--ink)]"
+            aria-pressed={scopeAll}
+            title="Search every document"
+            className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded px-2 py-1 text-[13px] transition-colors ${
+              scopeAll ? "bg-[var(--index)] font-medium text-[var(--surface)]" : "text-[var(--ink-soft)] hover:bg-[var(--soft)] hover:text-[var(--ink)]"
             }`}
           >
-            All
+            <Library size={13} aria-hidden="true" /> All documents
           </button>
-          {folders.map((f) => {
-            const isSelected = selectedFolders.includes(f.name);
-            return (
-              <button
-                key={f.name}
-                type="button"
-                onClick={() => toggleFolder(f.name)}
-                className={`cursor-pointer rounded border px-2 py-0.5 text-xs transition-colors ${
-                  isSelected
-                    ? "border-[var(--index)] bg-[var(--index-soft)] text-[var(--index)]"
-                    : "border-[var(--line)] text-[var(--ink-soft)] hover:text-[var(--ink)]"
-                }`}
-              >
-                {f.name}
-                {f.processing && (
-                  <Loader2
-                    size={11}
-                    aria-label="Processing"
-                    className="ml-1 inline animate-spin align-[-1px] text-[var(--locator)]"
-                  >
-                    <title>Files in this folder are still being processed</title>
-                  </Loader2>
-                )}
-                {f.has_failures && (
-                  <AlertCircle size={11} aria-label="Failures" className="ml-1 inline align-[-1px] text-[var(--danger)]">
-                    <title>At least one file failed to process (e.g. a password-protected PDF)</title>
-                  </AlertCircle>
-                )}
-              </button>
-            );
-          })}
+        </div>
+
+        <div className="mt-3 flex items-center justify-between">
+          <span className={`text-[11px] ${muted}`}>Folders</span>
           <button
             type="button"
             onClick={() => setNewFolderOpen(true)}
             title="New folder"
             aria-label="New folder"
-            className="inline-flex cursor-pointer items-center rounded border border-dashed border-[var(--line)] px-2 py-0.5 text-[var(--ink-soft)] transition-colors hover:border-[var(--index)] hover:text-[var(--index)]"
+            className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[12px] text-[var(--ink-soft)] transition-colors hover:bg-[var(--soft)] hover:text-[var(--index)]"
           >
-            <Plus size={13} />
+            <Plus size={13} aria-hidden="true" /> New
           </button>
-          {folders.length === 0 && <span className={muted}>No folders yet</span>}
         </div>
+        <ul className="thin-scrollbar mt-1 flex max-h-56 flex-col gap-0.5 overflow-y-auto">
+          {folders.map((f) => {
+            const isSelected = selectedFolders.includes(f.name);
+            return (
+              <li key={f.name}>
+                <button
+                  type="button"
+                  onClick={() => toggleFolder(f.name)}
+                  aria-pressed={isSelected}
+                  title={f.name}
+                  className={`flex w-full cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-[13px] transition-colors ${
+                    isSelected
+                      ? "border-[var(--index)] bg-[var(--index-soft)] font-medium text-[var(--index)]"
+                      : "border-transparent text-[var(--ink)] hover:bg-[var(--soft)]"
+                  }`}
+                >
+                  <Folder size={14} aria-hidden="true" className={isSelected ? "shrink-0" : "shrink-0 text-[var(--ink-soft)]"} />
+                  <span className="min-w-0 flex-1 truncate">{f.name}</span>
+                  {f.processing && (
+                    <Loader2 size={12} aria-label="Processing" className="shrink-0 animate-spin text-[var(--locator)]">
+                      <title>Files in this folder are still being processed</title>
+                    </Loader2>
+                  )}
+                  {f.has_failures && (
+                    <AlertCircle size={12} aria-label="Failures" className="shrink-0 text-[var(--danger)]">
+                      <title>At least one file failed to process (e.g. a password-protected PDF)</title>
+                    </AlertCircle>
+                  )}
+                  {isSelected && <Check size={14} aria-hidden="true" className="shrink-0" />}
+                </button>
+              </li>
+            );
+          })}
+          {folders.length === 0 && <li className={`px-2.5 py-1.5 text-[13px] ${muted}`}>No folders yet</li>}
+        </ul>
 
-        {scopeAll && <p className={`mt-2 text-xs ${muted}`}>whole corpus</p>}
+        {scopeAll && <p className={`mt-2 text-xs ${muted}`}>Searching every document</p>}
         {!scopeAll && selectedFolders.length === 0 && (
-          <p className={`mt-2 text-xs ${muted}`}>chatting directly with the model</p>
+          <p className={`mt-2 text-xs ${muted}`}>Chatting with the model only</p>
         )}
       </div>
       <div className="mt-5 border-t border-[var(--line)] pt-4">
@@ -445,7 +454,7 @@ export function Sidebar() {
                     className={`flex min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-[12.5px] ${active ? "font-medium" : ""}`}
                   >
                     {c.pinned && <Pin size={11} className="shrink-0 text-[var(--index)]" />}
-                    <span className="truncate">{c.title}</span>
+                    <span className="truncate" title={c.title}>{c.title}</span>
                   </Link>
                   {confirming ? (
                     <span className="flex shrink-0 items-center pr-1">

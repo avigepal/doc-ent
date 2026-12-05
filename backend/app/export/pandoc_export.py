@@ -44,7 +44,9 @@ def export_markdown(
     out_dir: Path,
     fmt: str = "pdf",
     runner: Callable[[list[str]], int] = _default_runner,
+    reader: str | None = None,
 ) -> Path:
+    """`reader` is pandoc's input format, when the source should be read more strictly than usual."""
     if fmt not in EXPORT_FORMATS:
         raise ValueError(f"unsupported export format: {fmt!r} (must be one of {EXPORT_FORMATS})")
 
@@ -55,6 +57,8 @@ def export_markdown(
         html_path = out_dir / source_md.with_suffix(".html").name
 
         pandoc_cmd = ["pandoc", str(source_md), "-o", str(html_path), "--standalone"]
+        if reader:
+            pandoc_cmd += ["--from", reader]
         if _PDF_HTML_TEMPLATE.exists():
             pandoc_cmd += ["--template", str(_PDF_HTML_TEMPLATE)]
         returncode = runner(pandoc_cmd)
@@ -69,6 +73,8 @@ def export_markdown(
         return output_path
 
     cmd = ["pandoc", str(source_md), "-o", str(output_path)]
+    if reader:
+        cmd += ["--from", reader]
     if fmt == "docx" and _REFERENCE_DOCX.exists():
         cmd += ["--reference-doc", str(_REFERENCE_DOCX)]
 

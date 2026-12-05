@@ -34,7 +34,7 @@ export function Pagination({
           <select
             value={pageSize}
             onChange={(e) => onPageSize(Number(e.target.value))}
-            className="cursor-pointer rounded border border-[var(--line)] bg-transparent px-1.5 py-1 text-[var(--ink)]"
+            className="cursor-pointer rounded border border-[var(--line-strong)] bg-transparent px-1.5 py-1 text-[var(--ink)]"
           >
             {PAGE_SIZES.map((n) => (
               <option key={n} value={n}>
