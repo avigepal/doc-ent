@@ -85,7 +85,7 @@ def test_pandoc_reads_merged_files_without_raw_html_or_metadata(tmp_path):
 
 
 def test_numbers_left_out_are_found():
-    assert missing_numbers("Paid 1,200 on 3 May, ref 77", "Paid 1200 on 3 May") == ["77"]
+    assert missing_numbers("Paid 1,200 on 3 May, ref 7781, clause 12", "Paid 1200 on 3 May") == ["7781"]
 
 
 class Writer:
@@ -103,13 +103,13 @@ class Writer:
 
 def test_every_part_is_written_and_a_failed_part_keeps_its_original_text():
     llm = Writer(["Sales were 400.", RuntimeError("busy"), RuntimeError("busy"), "NONE"])
-    sources = [Source("a.txt", "Sales 400, price 9"), Source("b.txt", "Original B 55"), Source("c.txt", "Menu")]
+    sources = [Source("a.txt", "Sales 400, price 925"), Source("b.txt", "Original B 55"), Source("c.txt", "Menu")]
     (markdown, parts, failed), events = drain(written_markdown("R", "sales", sources, [], llm))
     assert (parts, failed) == (3, 1)
     assert len(events) == 3
     assert "Sales were 400." in markdown
     assert "Original B 55" in markdown
-    assert "numbers in the source that are not in the section: 9" in markdown
+    assert "numbers in the source that are not in the section: 925" in markdown
     assert "c.txt: read, nothing relevant" in markdown
 
 
@@ -278,3 +278,26 @@ def test_a_section_that_repeats_the_title_loses_that_heading():
     llm = Writer(["### Employee Pay Report" + chr(10) + chr(10) + "| Name | Pay |" + chr(10) + "|---|---|" + chr(10) + "| Asha | 52000 |"])
     (markdown, _, _), _ = drain(written_markdown("Employee Pay Report", "pay", [Source("a.md", "Asha 52000")], [], llm))
     assert markdown.count("Employee Pay Report") == 1 and "| Asha | 52000 |" in markdown
+
+
+def test_a_heading_repeated_by_later_parts_of_a_file_is_given_once():
+    part = "## Invoice Amounts" + chr(10) + chr(10) + "| Phase | Amount |"
+    llm = Writer([part + chr(10) + "| 1 | 1037 |", part + chr(10) + "| 2 | 2037 |"])
+    long = "a " * 5000
+    (markdown, parts, _), _ = drain(written_markdown("Contract", "amounts", [Source("c.md", long)], [], llm))
+    assert parts == 2 and markdown.count("Invoice Amounts") == 1
+    assert "| 1 | 1037 |" in markdown and "| 2 | 2037 |" in markdown
+
+
+@pytest.mark.parametrize(
+    "request_text, title",
+    [
+        ("Make a Word report on this file listing the invoice amount for every phase", "The invoice amount for every phase"),
+        ("Make a Word report on all these files about each employee's pay", "Each employee's pay"),
+        ("Make a PDF report on these files", "Report"),
+    ],
+)
+def test_a_report_title_comes_from_the_request(request_text, title):
+    from app.agent.tools import title_from_request
+
+    assert title_from_request(request_text) == title

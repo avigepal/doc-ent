@@ -286,7 +286,11 @@ export function Sidebar() {
       ? selectedFolders.filter((f) => f !== name)
       : [...selectedFolders, name];
     if (updated.length > 0) next.set("folders", updated.join(","));
-    else next.delete("folders");
+    else {
+      // un-picking the last folder stays on documents: all of them
+      next.delete("folders");
+      next.set("all", "1");
+    }
     setSearchParams(next, { replace: true });
   };
 
@@ -359,17 +363,19 @@ export function Sidebar() {
           </button>
           <button
             type="button"
-            onClick={toggleAll}
-            aria-pressed={scopeAll}
-            title="Search every document"
+            onClick={() => directChat && toggleAll()}
+            aria-pressed={!directChat}
+            title="Search your documents"
             className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded px-2 py-1 text-[13px] transition-colors ${
-              scopeAll ? "bg-[var(--index)] font-medium text-[var(--surface)]" : "text-[var(--ink-soft)] hover:bg-[var(--soft)] hover:text-[var(--ink)]"
+              !directChat ? "bg-[var(--index)] font-medium text-[var(--surface)]" : "text-[var(--ink-soft)] hover:bg-[var(--soft)] hover:text-[var(--ink)]"
             }`}
           >
-            <Library size={13} aria-hidden="true" /> All documents
+            <Library size={13} aria-hidden="true" /> Documents
           </button>
         </div>
 
+        {!directChat && (
+          <>
         <div className="mt-3 flex items-center justify-between">
           <span className={`text-[11px] ${muted}`}>Folders</span>
           <button
@@ -383,6 +389,22 @@ export function Sidebar() {
           </button>
         </div>
         <ul className="thin-scrollbar mt-1 flex max-h-56 flex-col gap-0.5 overflow-y-auto">
+          <li>
+            <button
+              type="button"
+              onClick={() => !scopeAll && toggleAll()}
+              aria-pressed={scopeAll}
+              className={`flex w-full cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-[13px] transition-colors ${
+                scopeAll
+                  ? "border-[var(--index)] bg-[var(--index-soft)] font-medium text-[var(--index)]"
+                  : "border-transparent text-[var(--ink)] hover:bg-[var(--soft)]"
+              }`}
+            >
+              <Library size={14} aria-hidden="true" className={scopeAll ? "shrink-0" : "shrink-0 text-[var(--ink-soft)]"} />
+              <span className="min-w-0 flex-1 truncate">All folders</span>
+              {scopeAll && <Check size={14} aria-hidden="true" className="shrink-0" />}
+            </button>
+          </li>
           {folders.map((f) => {
             const isSelected = selectedFolders.includes(f.name);
             return (
@@ -417,6 +439,8 @@ export function Sidebar() {
           })}
           {folders.length === 0 && <li className={`px-2.5 py-1.5 text-[13px] ${muted}`}>No folders yet</li>}
         </ul>
+          </>
+        )}
 
         {scopeAll && <p className={`mt-2 text-xs ${muted}`}>Searching every document</p>}
         {!scopeAll && selectedFolders.length === 0 && (

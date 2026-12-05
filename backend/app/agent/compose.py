@@ -210,10 +210,12 @@ def merged_markdown(title: str, sources: Sequence[Source], unread: Sequence[str]
 
 
 def missing_numbers(source: str, written: str) -> list[str]:
-    """Numbers in the source that the written text does not have (commas ignored)."""
+    """Numbers in the source that the written text does not have (commas ignored). Whole numbers under 100
+    are left out: they are mostly list, clause and phase numbers, and a section rightly drops many."""
 
     def numbers(text: str) -> list[str]:
-        return [n.replace(",", "") for n in _NUMBER.findall(text)]
+        found = [n.replace(",", "") for n in _NUMBER.findall(text)]
+        return [n for n in found if "." in n or len(n) >= 3]
 
     have = set(numbers(written))
     return [n for n in dict.fromkeys(numbers(source)) if n not in have]
@@ -239,14 +241,24 @@ def _write_part(llm, request: str, name: str, part: str) -> str | None:
     return None
 
 
-def _without_title(reply: str, title: str) -> str:
-    """A section that opens by repeating the document's title: the title is already at the top."""
+def _plain_heading(text: str) -> str:
+    return " ".join(text.strip("*_ ").split()).casefold()
+
+
+def _without_title(reply: str, title: str, seen: set[str] | None = None) -> str:
+    """A section that opens with a heading already given: the document's title, or a heading an earlier
+    part of the same file opened with (each part is written on its own, so the model repeats them).
+    The heading is dropped; `seen` collects the ones given."""
+    seen = seen if seen is not None else set()
     lines = reply.split(chr(10))
     first = next((i for i, line in enumerate(lines) if line.strip()), None)
     if first is not None:
         heading = re.match(r"^#{1,6}\s+(.*)$", lines[first].strip())
-        if heading and " ".join(heading.group(1).strip("*_ ").split()).casefold() == " ".join(title.split()).casefold():
-            return chr(10).join(lines[:first] + lines[first + 1 :]).strip()
+        if heading:
+            plain = _plain_heading(heading.group(1))
+            if plain == _plain_heading(title) or plain in seen:
+                return chr(10).join(lines[:first] + lines[first + 1 :]).strip()
+            seen.add(plain)
     return reply
 
 
@@ -261,6 +273,7 @@ def written_markdown(
     notes: list[str] = []
     for source, parts in split:
         written: list[str] = []
+        headings: set[str] = set()
         for number, part in enumerate(parts, start=1):
             yield {"event": "status", "data": {"text": f"Writing section {done + 1} of {total} ({source.name})"}}
             reply = _write_part(llm, request, source.name, part)
@@ -275,7 +288,7 @@ def written_markdown(
             elif _NONE.match(reply):
                 notes.append(f"{where}: read, nothing relevant to the request")
             else:
-                written.append(safe_markdown(_without_title(reply, title), shift=0))
+                written.append(safe_markdown(_without_title(reply, title, headings), shift=0))
                 missing = missing_numbers(part, reply)
                 if missing:
                     shown = ", ".join(missing[:MAX_MISSING_SHOWN])

@@ -585,6 +585,30 @@ def _export_tables(run: AgentRun, args: dict, out_dir: Path) -> Iterator[StreamE
 _REPORT_WORDS = re.compile(r"\b(?:report|analysis|analyse|analyze|overview)\b", re.IGNORECASE)
 
 
+_REQUEST_OPENING = re.compile(
+    r"^\W*(?:(?:please|can you|could you)\s+)*(?:make|create|write|generate|prepare|give me)\s+(?:me\s+)?(?:an?\s+)?"
+    r"(?:(?:word|pdf|docx|full|short|detailed)\s+)*(?:report|document|file|summary|overview)\s*",
+    re.IGNORECASE,
+)
+_ABOUT_FILES = re.compile(
+    r"^(?:(?:on|of|from|for|about|covering)\s+)?(?:(?:all\s+)?(?:this|these|the|those|my)\s+(?:files?|documents?|docs?)|it)\s*,?\s*",
+    re.IGNORECASE,
+)
+_LINK_WORD = re.compile(r"^(?:about|on|of|for|listing|covering|showing|with|that\s+(?:lists|covers|shows))\s+", re.IGNORECASE)
+
+
+def title_from_request(request: str) -> str:
+    """A title for a report from what was asked: "Make a Word report on these files about each
+    employee's pay" becomes "Each employee's pay"."""
+    text = " ".join(request.split()).rstrip(" .!?")
+    text = _ABOUT_FILES.sub("", _REQUEST_OPENING.sub("", text, count=1), count=1)
+    text = _LINK_WORD.sub("", text, count=1).strip(" ,.:;")
+    if len(text) < 3:
+        return "Report"
+    text = text[0].upper() + text[1:]
+    return text if len(text) <= 80 else text[:80].rsplit(" ", 1)[0]
+
+
 def _reports_on_files(run: AgentRun) -> bool:
     """The request wants a report on the selected documents, so every one of them must be read. A model that
     picks make_document instead would write from whatever it happened to look at."""
@@ -816,7 +840,7 @@ def run_tool(run: AgentRun, name: str, args: dict) -> Iterator[StreamEvent]:
     named = output_format_named(run.request)
     if name == "run_workflow" and args.get("kind") == "report" and named in COMPOSE_FORMATS and _reports_on_files(run):
         # a report FILE on the selected documents: written from every one of them, not as a reply in the chat
-        name, args = "write_from_files", {"title": "Report", "format": named, "request": run.request}
+        name, args = "write_from_files", {"title": title_from_request(run.request), "format": named, "request": run.request}
     try:
         if name in _MAKING:
             return (yield from _MAKING[name](run, args))
